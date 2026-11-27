@@ -48,6 +48,12 @@ jobs:
       - name: Install and smoke-test built wheel
         shell: bash
         run: |
+          # libconeangle ships no Apple-Silicon wheel and builds from source with
+          # Fortran; the macos-15 image no longer includes gfortran.
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            brew install gcc
+            export FC="$(brew --prefix)/bin/$(ls "$(brew --prefix)/bin" | grep -E '^gfortran(-[0-9]+)?$' | sort | tail -1)"
+          fi
           python -m pip install --find-links dist mofchecker-next
           python - <<'PY'
           import json
