@@ -1,9 +1,18 @@
+//! Open-metal-site verdict from pymatgen's local structure order parameters.
+//!
+//! Ports the parts of `LocalStructOrderParams.get_order_parameters` that
+//! MOFChecker's `MOFOMS` uses, with the per-coordination-number weights of its
+//! `OP_DEF` table. Values match the previous implementation bit for bit.
+
 use std::f64::consts::PI;
 
+use crate::vec3::{add, dot, norm, scale, sub, Vec3};
+
 const EPS: f64 = 1e-12;
+const INV_PI: f64 = 1.0 / PI;
 
 #[derive(Clone, Copy)]
-struct Param {
+struct Params {
     ta: f64,
     igw_ta: f64,
     min_spp: f64,
@@ -14,370 +23,351 @@ struct Param {
     exp_cos_aa: f64,
 }
 
-fn param(name: &str) -> Param {
-    match name {
-        "sq_plan" => Param {
-            min_spp: 2.792526803190927,
-            igw_spp: 15.0,
-            igw_ep: 18.0,
-            w_spp: 1.0,
-            fac_aa: 1.0,
-            exp_cos_aa: 2.0,
-            ..Default::default()
-        },
-        "see_saw_rect" => Param {
-            min_spp: 2.356194490192345,
-            igw_spp: 11.5,
-            igw_ep: 27.0,
-            fac_aa: 2.0,
-            exp_cos_aa: 2.0,
-            ..Default::default()
-        },
-        "tet" => Param {
-            ta: 0.6081734479693927,
-            igw_ta: 15.0,
-            fac_aa: 1.5,
-            exp_cos_aa: 2.0,
-            ..Default::default()
-        },
-        "tri_pyr" => Param {
-            igw_ep: 15.5,
-            fac_aa: 1.5,
-            exp_cos_aa: 2.0,
-            ..Default::default()
-        },
-        "pent_plan" => Param {
-            ta: 0.6,
-            igw_ta: 18.0,
-            ..Default::default()
-        },
-        "sq_pyr" => Param {
-            igw_ep: 14.9,
-            fac_aa: 2.0,
-            exp_cos_aa: 2.0,
-            ..Default::default()
-        },
-        "tri_bipyr" => Param {
-            min_spp: 2.356194490192345,
-            igw_spp: 12.0,
-            igw_ep: 16.6,
-            fac_aa: 1.5,
-            exp_cos_aa: 2.0,
-            w_spp: 1.0,
-            ..Default::default()
-        },
-        "pent_pyr" => Param {
-            igw_ep: 13.8,
-            fac_aa: 2.5,
-            exp_cos_aa: 2.0,
-            ..Default::default()
-        },
-        "oct" => Param {
-            min_spp: 2.792526803190927,
-            igw_spp: 15.0,
-            igw_ep: 18.0,
-            w_spp: 3.0,
-            fac_aa: 2.0,
-            exp_cos_aa: 2.0,
-            ..Default::default()
-        },
-        "hex_pyr" => Param {
-            igw_ep: 12.5,
-            fac_aa: 3.0,
-            exp_cos_aa: 2.0,
-            ..Default::default()
-        },
-        "pent_bipyr" => Param {
-            min_spp: 2.356194490192345,
-            igw_spp: 12.5,
-            igw_ep: 14.75,
-            fac_aa: 2.5,
-            exp_cos_aa: 2.0,
-            w_spp: 1.0,
-            ..Default::default()
-        },
-        "hex_bipyr" => Param {
-            min_spp: 2.356194490192345,
-            igw_spp: 14.1,
-            igw_ep: 13.6,
-            fac_aa: 3.0,
-            exp_cos_aa: 2.0,
-            w_spp: 1.0,
-            ..Default::default()
-        },
-        _ => Default::default(),
-    }
+const DEFAULT_PARAMS: Params = Params {
+    ta: 0.0,
+    igw_ta: 0.0,
+    min_spp: 0.0,
+    igw_spp: 0.0,
+    igw_ep: 0.0,
+    w_spp: 1.0,
+    fac_aa: 1.0,
+    exp_cos_aa: 2.0,
+};
+
+/// Angle-based order parameters, named after pymatgen's OP types.
+#[derive(Clone, Copy)]
+enum Geometry {
+    SquarePlanar,
+    SeeSawRect,
+    Tetrahedral,
+    TrigonalPyramidal,
+    PentagonalPlanar,
+    SquarePyramidal,
+    TrigonalBipyramidal,
+    PentagonalPyramidal,
+    Octahedral,
+    HexagonalPyramidal,
+    PentagonalBipyramidal,
+    HexagonalBipyramidal,
 }
 
-impl Default for Param {
-    fn default() -> Self {
-        Self {
-            ta: 0.0,
-            igw_ta: 0.0,
-            min_spp: 0.0,
-            igw_spp: 0.0,
-            igw_ep: 0.0,
-            w_spp: 1.0,
-            fac_aa: 1.0,
-            exp_cos_aa: 2.0,
+impl Geometry {
+    fn params(self) -> Params {
+        let defaults = DEFAULT_PARAMS;
+        match self {
+            Self::SquarePlanar => Params { min_spp: 2.792526803190927, igw_spp: 15.0, igw_ep: 18.0, ..defaults },
+            Self::SeeSawRect => {
+                Params { min_spp: 2.356194490192345, igw_spp: 11.5, igw_ep: 27.0, fac_aa: 2.0, ..defaults }
+            }
+            Self::Tetrahedral => Params { ta: 0.6081734479693927, igw_ta: 15.0, fac_aa: 1.5, ..defaults },
+            Self::TrigonalPyramidal => Params { igw_ep: 15.5, fac_aa: 1.5, ..defaults },
+            Self::PentagonalPlanar => Params { ta: 0.6, igw_ta: 18.0, ..defaults },
+            Self::SquarePyramidal => Params { igw_ep: 14.9, fac_aa: 2.0, ..defaults },
+            Self::TrigonalBipyramidal => {
+                Params { min_spp: 2.356194490192345, igw_spp: 12.0, igw_ep: 16.6, fac_aa: 1.5, ..defaults }
+            }
+            Self::PentagonalPyramidal => Params { igw_ep: 13.8, fac_aa: 2.5, ..defaults },
+            Self::Octahedral => {
+                Params { min_spp: 2.792526803190927, igw_spp: 15.0, igw_ep: 18.0, w_spp: 3.0, fac_aa: 2.0, ..defaults }
+            }
+            Self::HexagonalPyramidal => Params { igw_ep: 12.5, fac_aa: 3.0, ..defaults },
+            Self::PentagonalBipyramidal => {
+                Params { min_spp: 2.356194490192345, igw_spp: 12.5, igw_ep: 14.75, fac_aa: 2.5, ..defaults }
+            }
+            Self::HexagonalBipyramidal => {
+                Params { min_spp: 2.356194490192345, igw_spp: 14.1, igw_ep: 13.6, fac_aa: 3.0, ..defaults }
+            }
         }
     }
+
+    /// pymatgen averages these over all neighbour pairs; the others take the
+    /// best single pair.
+    fn averages_over_pairs(self) -> bool {
+        matches!(self, Self::Tetrahedral | Self::SquarePlanar | Self::Octahedral | Self::PentagonalPlanar)
+    }
 }
 
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-fn scale(a: [f64; 3], s: f64) -> [f64; 3] {
-    [a[0] * s, a[1] * s, a[2] * s]
-}
-fn norm(a: [f64; 3]) -> f64 {
-    dot(a, a).sqrt()
-}
-fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
-    let n = norm(a);
-    (n > EPS).then(|| scale(a, 1.0 / n))
-}
-fn clamp(x: f64) -> f64 {
-    x.max(-1.0).min(1.0)
-}
-fn gs(v: [f64; 3], z: [f64; 3]) -> [f64; 3] {
-    sub(v, scale(z, dot(v, z)))
+/// Angle between unit vectors; the dot product is clamped against rounding.
+fn angle_between_units(a: Vec3, b: Vec3) -> f64 {
+    dot(a, b).clamp(-1.0, 1.0).acos()
 }
 
 fn gaussian(x: f64) -> f64 {
     (-0.5 * x * x).exp()
 }
 
-fn geom_op(name: &str, rij_norm: &[[f64; 3]]) -> Option<f64> {
-    let n = rij_norm.len();
-    if n <= 1 {
-        return None;
-    }
-    let p = param(name);
-    let mut qsp = vec![vec![Vec::<f64>::new(); n]; n];
-    let mut norms = vec![vec![Vec::<f64>::new(); n]; n];
-    let ipi = 1.0 / PI;
+fn equatorial(p: &Params, theta: f64) -> f64 {
+    gaussian(p.igw_ep * (theta * INV_PI - 0.5))
+}
 
-    for j in 0..n {
-        let zaxis = rij_norm[j];
-        let mut kc = 0;
-        for k in 0..n {
-            if j == k {
-                continue;
-            }
-            qsp[j][kc].push(0.0);
-            norms[j][kc].push(0.0);
-            let thetak = clamp(dot(zaxis, rij_norm[k])).acos();
-            let xaxis0 = gs(rij_norm[k], zaxis);
-            let xnorm = norm(xaxis0);
-            let flag_xaxis = xnorm < EPS;
-            let xaxis = if flag_xaxis {
-                [0.0; 3]
-            } else {
-                scale(xaxis0, 1.0 / xnorm)
-            };
+fn polar(p: &Params, theta: f64) -> f64 {
+    gaussian(p.igw_spp * (theta * INV_PI - 1.0))
+}
 
-            match name {
-                "tet" => { /* needs m contribution too */ }
-                "tri_pyr" | "sq_pyr" | "pent_pyr" | "hex_pyr" => {
-                    qsp[j][kc][0] += gaussian(p.igw_ep * (thetak * ipi - 0.5));
-                    norms[j][kc][0] += 1.0;
-                }
-                "sq_plan" | "oct" => {
-                    if thetak >= p.min_spp {
-                        qsp[j][kc][0] += p.w_spp * gaussian(p.igw_spp * (thetak * ipi - 1.0));
-                        norms[j][kc][0] += p.w_spp;
-                    }
-                }
-                "see_saw_rect" | "tri_bipyr" | "pent_bipyr" | "hex_bipyr" => {
-                    if thetak < p.min_spp {
-                        qsp[j][kc][0] += gaussian(p.igw_ep * (thetak * ipi - 0.5));
-                        norms[j][kc][0] += 1.0;
-                    }
-                }
-                "pent_plan" => { /* below */ }
-                _ => {}
-            }
+fn azimuthal(p: &Params, phi: f64) -> f64 {
+    (p.fac_aa * phi).cos().powf(p.exp_cos_aa)
+}
 
-            let mut gaussthetak = 0.0;
-            if name == "tet" {
-                gaussthetak = gaussian(p.igw_ta * (thetak * ipi - p.ta));
-            } else if name == "pent_plan" {
-                let tmp = if thetak <= p.ta * PI { 0.4 } else { 0.8 };
-                gaussthetak = gaussian(p.igw_ta * (thetak * ipi - tmp));
-            }
+fn pentagonal_ring(p: &Params, theta: f64) -> f64 {
+    let target = if theta <= p.ta * PI { 0.4 } else { 0.8 };
+    gaussian(p.igw_ta * (theta * INV_PI - target))
+}
 
-            for m in 0..n {
-                if m == j || m == k || flag_xaxis {
-                    continue;
-                }
-                let thetam = clamp(dot(zaxis, rij_norm[m])).acos();
-                let xtwo0 = gs(rij_norm[m], zaxis);
-                let xtwonorm = norm(xtwo0);
-                if xtwonorm < EPS {
-                    continue;
-                }
-                let xtwo = scale(xtwo0, 1.0 / xtwonorm);
-                let phi = clamp(dot(xtwo, xaxis)).acos();
-                let cos_term = (p.fac_aa * phi).cos().powf(p.exp_cos_aa);
-                match name {
-                    "tet" => {
-                        qsp[j][kc][0] +=
-                            gaussthetak * gaussian(p.igw_ta * (thetam * ipi - p.ta)) * cos_term;
-                        norms[j][kc][0] += 1.0;
-                    }
-                    "pent_plan" => {
-                        let tmp = if thetam <= p.ta * PI { 0.4 } else { 0.8 };
-                        let c = phi.cos();
-                        qsp[j][kc][0] +=
-                            gaussthetak * gaussian(p.igw_ta * (thetam * ipi - tmp)) * c * c;
-                        norms[j][kc][0] += 1.0;
-                    }
-                    "tri_pyr" | "sq_pyr" | "pent_pyr" | "hex_pyr" => {
-                        qsp[j][kc][0] += cos_term * gaussian(p.igw_ep * (thetam * ipi - 0.5));
-                        norms[j][kc][0] += 1.0;
-                    }
-                    "sq_plan" | "oct" => {
-                        if thetak < p.min_spp && thetam < p.min_spp {
-                            qsp[j][kc][0] += cos_term * gaussian(p.igw_ep * (thetam * ipi - 0.5));
-                            norms[j][kc][0] += 1.0;
-                        }
-                    }
-                    "tri_bipyr" | "pent_bipyr" | "hex_bipyr" => {
-                        if thetam >= p.min_spp {
-                            qsp[j][kc][0] += gaussian(p.igw_spp * (thetam * ipi - 1.0));
-                            norms[j][kc][0] += 1.0;
-                        }
-                        if thetam < p.min_spp && thetak < p.min_spp {
-                            qsp[j][kc][0] += cos_term * gaussian(p.igw_ep * (thetam * ipi - 0.5));
-                            norms[j][kc][0] += 1.0;
-                        }
-                    }
-                    "see_saw_rect" => {
-                        if thetam < p.min_spp && thetak < p.min_spp && phi < 0.75 * PI {
-                            qsp[j][kc][0] += cos_term * gaussian(p.igw_ep * (thetam * ipi - 0.5));
-                            norms[j][kc][0] += 1.0;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            kc += 1;
+/// Contribution of neighbour k seen from neighbour j, as (value, weight).
+fn pair_term(geometry: Geometry, p: &Params, theta_k: f64) -> Option<(f64, f64)> {
+    match geometry {
+        Geometry::TrigonalPyramidal
+        | Geometry::SquarePyramidal
+        | Geometry::PentagonalPyramidal
+        | Geometry::HexagonalPyramidal => Some((equatorial(p, theta_k), 1.0)),
+        Geometry::SquarePlanar | Geometry::Octahedral => {
+            (theta_k >= p.min_spp).then(|| (p.w_spp * polar(p, theta_k), p.w_spp))
         }
-    }
-
-    match name {
-        "tet" | "sq_plan" | "oct" | "pent_plan" => {
-            let mut sum = 0.0;
-            let mut den = 0.0;
-            for j in 0..n {
-                for k in 0..qsp[j].len() {
-                    sum += qsp[j][k].iter().sum::<f64>();
-                    den += norms[j][k].iter().sum::<f64>();
-                }
-            }
-            (den > EPS).then_some(sum / den)
-        }
-        _ => {
-            let mut best: Option<f64> = None;
-            for j in 0..n {
-                for k in 0..qsp[j].len() {
-                    let den: f64 = norms[j][k].iter().sum();
-                    let val = if den > EPS {
-                        qsp[j][k].iter().sum::<f64>() / den
-                    } else {
-                        0.0
-                    };
-                    best = Some(best.map_or(val, |b| b.max(val)));
-                }
-            }
-            best
-        }
+        Geometry::SeeSawRect
+        | Geometry::TrigonalBipyramidal
+        | Geometry::PentagonalBipyramidal
+        | Geometry::HexagonalBipyramidal => (theta_k < p.min_spp).then(|| (equatorial(p, theta_k), 1.0)),
+        Geometry::Tetrahedral | Geometry::PentagonalPlanar => None,
     }
 }
 
-fn sq_op(center: [f64; 3], neigh: &[[f64; 3]], rij_norm: &[[f64; 3]]) -> Option<f64> {
-    let n = neigh.len();
+/// Factor of the (j, k) pair shared by all its third neighbours m.
+fn pair_factor(geometry: Geometry, p: &Params, theta_k: f64) -> f64 {
+    match geometry {
+        Geometry::Tetrahedral => gaussian(p.igw_ta * (theta_k * INV_PI - p.ta)),
+        Geometry::PentagonalPlanar => pentagonal_ring(p, theta_k),
+        _ => 0.0,
+    }
+}
+
+/// Angles of a third neighbour m in the frame of the (j, k) pair.
+struct Triplet {
+    theta_k: f64,
+    pair_factor: f64,
+    theta_m: f64,
+    phi: f64,
+}
+
+/// Contribution of a third neighbour m (always with weight 1).
+fn triplet_term(geometry: Geometry, p: &Params, t: &Triplet) -> Option<f64> {
+    match geometry {
+        Geometry::Tetrahedral => {
+            Some(t.pair_factor * gaussian(p.igw_ta * (t.theta_m * INV_PI - p.ta)) * azimuthal(p, t.phi))
+        }
+        Geometry::PentagonalPlanar => {
+            let c = t.phi.cos();
+            Some(t.pair_factor * pentagonal_ring(p, t.theta_m) * c * c)
+        }
+        Geometry::TrigonalPyramidal
+        | Geometry::SquarePyramidal
+        | Geometry::PentagonalPyramidal
+        | Geometry::HexagonalPyramidal => Some(azimuthal(p, t.phi) * equatorial(p, t.theta_m)),
+        Geometry::SquarePlanar | Geometry::Octahedral => in_plane_term(p, t),
+        Geometry::TrigonalBipyramidal | Geometry::PentagonalBipyramidal | Geometry::HexagonalBipyramidal => {
+            if t.theta_m >= p.min_spp {
+                Some(polar(p, t.theta_m))
+            } else {
+                in_plane_term(p, t)
+            }
+        }
+        Geometry::SeeSawRect => in_plane_term(p, t).filter(|_| t.phi < 0.75 * PI),
+    }
+}
+
+fn in_plane_term(p: &Params, t: &Triplet) -> Option<f64> {
+    (t.theta_k < p.min_spp && t.theta_m < p.min_spp).then(|| azimuthal(p, t.phi) * equatorial(p, t.theta_m))
+}
+
+/// Each neighbour j defines a local frame with z along r_j. For every other
+/// neighbour k this stores the polar angle and the unit azimuthal direction
+/// (absent when r_k is parallel to r_j).
+struct NeighborFrames {
+    n: usize,
+    theta: Vec<f64>,
+    azimuth: Vec<Option<Vec3>>,
+}
+
+impl NeighborFrames {
+    fn new(directions: &[Vec3]) -> Self {
+        let n = directions.len();
+        let mut theta = Vec::with_capacity(n * n);
+        let mut azimuth = Vec::with_capacity(n * n);
+        for &z_axis in directions {
+            for &direction in directions {
+                theta.push(angle_between_units(z_axis, direction));
+                let perpendicular = sub(direction, scale(z_axis, dot(direction, z_axis)));
+                let length = norm(perpendicular);
+                azimuth.push((length >= EPS).then(|| scale(perpendicular, 1.0 / length)));
+            }
+        }
+        Self { n, theta, azimuth }
+    }
+
+    fn theta(&self, j: usize, k: usize) -> f64 {
+        self.theta[j * self.n + k]
+    }
+
+    fn azimuth(&self, j: usize, k: usize) -> Option<Vec3> {
+        self.azimuth[j * self.n + k]
+    }
+}
+
+/// Accumulated value and normalisation of one (j, k) neighbour pair.
+#[derive(Clone, Copy, Default)]
+struct PairSum {
+    value: f64,
+    weight: f64,
+}
+
+impl PairSum {
+    fn add(&mut self, value: f64, weight: f64) {
+        self.value += value;
+        self.weight += weight;
+    }
+}
+
+fn pair_sum(geometry: Geometry, p: &Params, frames: &NeighborFrames, j: usize, k: usize) -> PairSum {
+    let mut sum = PairSum::default();
+    let theta_k = frames.theta(j, k);
+    if let Some((value, weight)) = pair_term(geometry, p, theta_k) {
+        sum.add(value, weight);
+    }
+    let Some(x_axis) = frames.azimuth(j, k) else {
+        return sum;
+    };
+    let pair_factor = pair_factor(geometry, p, theta_k);
+    for m in (0..frames.n).filter(|&m| m != j && m != k) {
+        let Some(x_two) = frames.azimuth(j, m) else {
+            continue;
+        };
+        let phi = angle_between_units(x_two, x_axis);
+        let triplet = Triplet { theta_k, pair_factor, theta_m: frames.theta(j, m), phi };
+        if let Some(value) = triplet_term(geometry, p, &triplet) {
+            sum.add(value, 1.0);
+        }
+    }
+    sum
+}
+
+fn geometry_order_parameter(geometry: Geometry, frames: &NeighborFrames) -> Option<f64> {
+    if frames.n <= 1 {
+        return None;
+    }
+    let p = geometry.params();
+    let pairs: Vec<PairSum> = (0..frames.n)
+        .flat_map(|j| (0..frames.n).filter(move |&k| k != j).map(move |k| (j, k)))
+        .map(|(j, k)| pair_sum(geometry, &p, frames, j, k))
+        .collect();
+    if geometry.averages_over_pairs() {
+        mean_over_pairs(&pairs)
+    } else {
+        best_pair(&pairs)
+    }
+}
+
+fn mean_over_pairs(pairs: &[PairSum]) -> Option<f64> {
+    let mut value = 0.0;
+    let mut weight = 0.0;
+    for pair in pairs {
+        value += pair.value;
+        weight += pair.weight;
+    }
+    (weight > EPS).then_some(value / weight)
+}
+
+fn best_pair(pairs: &[PairSum]) -> Option<f64> {
+    pairs
+        .iter()
+        .map(|pair| if pair.weight > EPS { pair.value / pair.weight } else { 0.0 })
+        .reduce(f64::max)
+}
+
+/// pymatgen's "sq" order parameter (square coplanarity of the first four angles).
+fn square_order_parameter(center: Vec3, neighbors: &[Vec3], directions: &[Vec3]) -> Option<f64> {
+    let n = neighbors.len();
     if n < 3 {
         return None;
     }
-    let mut aijs = Vec::new();
-    for i in 0..rij_norm.len() {
-        for j in (i + 1)..rij_norm.len() {
-            aijs.push(clamp(dot(rij_norm[i], rij_norm[j])).acos());
+    let mut angles = Vec::new();
+    for (i, &first) in directions.iter().enumerate() {
+        for &second in &directions[i + 1..] {
+            angles.push(angle_between_units(first, second));
         }
     }
-    aijs.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    let centroid = neigh.iter().fold([0.0; 3], |acc, &v| {
-        [acc[0] + v[0], acc[1] + v[1], acc[2] + v[2]]
-    });
-    let centroid = scale(centroid, 1.0 / n as f64);
-    let h = norm(sub(centroid, center));
-    let mut dists = Vec::new();
-    for i in 0..n {
-        for j in (i + 1)..n {
-            dists.push(norm(sub(neigh[j], neigh[i])));
+    angles.sort_by(f64::total_cmp);
+    let centroid = scale(neighbors.iter().fold([0.0; 3], |acc, &v| add(acc, v)), 1.0 / n as f64);
+    let height = norm(sub(centroid, center));
+    let mut distances = Vec::new();
+    for (i, &first) in neighbors.iter().enumerate() {
+        for &second in &neighbors[i + 1..] {
+            distances.push(norm(sub(second, first)));
         }
     }
-    if dists.is_empty() {
-        return Some(0.0);
-    }
-    let b = dists.iter().copied().fold(f64::INFINITY, f64::min);
-    let dhalf = dists.iter().copied().fold(0.0, f64::max) / 2.0;
-    let a = 2.0 * (b / (2.0 * (h * h + dhalf * dhalf).sqrt())).asin();
-    let mut op = 1.0;
-    for angle in aijs.iter().take(n.min(4)) {
-        op *= gaussian((angle - a) * 30.0);
-    }
-    Some(op)
+    let shortest = distances.iter().copied().fold(f64::INFINITY, f64::min);
+    let half_longest = distances.iter().copied().fold(0.0, f64::max) / 2.0;
+    let target = 2.0 * (shortest / (2.0 * (height * height + half_longest * half_longest).sqrt())).asin();
+    Some(angles.iter().take(n.min(4)).map(|angle| gaussian((angle - target) * 30.0)).product())
 }
 
-pub fn oms_is_open(cn: usize, center: [f64; 3], neighbor_coords: &[[f64; 3]]) -> bool {
+#[derive(Clone, Copy)]
+enum OrderParameter {
+    Angular(Geometry),
+    SquareCoplanar,
+}
+
+/// One row of MOFChecker's `OP_DEF`: parameter, weight, counts as open.
+type WeightedParameter = (OrderParameter, f64, bool);
+
+fn weighted_parameters(cn: usize) -> &'static [WeightedParameter] {
+    use Geometry::*;
+    use OrderParameter::{Angular, SquareCoplanar};
+    match cn {
+        4 => &[
+            (Angular(SquarePlanar), 0.2, true),
+            (SquareCoplanar, 0.1, true),
+            (Angular(SeeSawRect), 0.1, true),
+            (Angular(Tetrahedral), 0.5, false),
+            (Angular(TrigonalPyramidal), 0.5, true),
+        ],
+        5 => &[
+            (Angular(PentagonalPlanar), 1.0, true),
+            (Angular(SquarePyramidal), 0.5, true),
+            (Angular(TrigonalBipyramidal), 0.5, false),
+        ],
+        6 => &[(Angular(PentagonalPyramidal), 0.3, true), (Angular(Octahedral), 0.7, false)],
+        7 => &[(Angular(HexagonalPyramidal), 0.7, true), (Angular(PentagonalBipyramidal), 0.3, false)],
+        8 => &[(Angular(HexagonalBipyramidal), 1.0, false)],
+        _ => &[],
+    }
+}
+
+/// MOFChecker's `MOFOMS._check_if_open` for a metal with coordination number
+/// `cn` and Voronoi neighbours at `neighbor_coords`.
+pub fn oms_is_open(cn: usize, center: Vec3, neighbor_coords: &[Vec3]) -> bool {
     if cn <= 3 {
         return true;
     }
-    if cn > 8 {
-        return false;
-    }
-    let rij_norm: Vec<[f64; 3]> = neighbor_coords
+    let directions: Vec<Vec3> = neighbor_coords
         .iter()
-        .filter_map(|&v| unit(sub(v, center)))
+        .map(|&v| sub(v, center))
+        .filter_map(|v| {
+            let length = norm(v);
+            (length > EPS).then(|| scale(v, 1.0 / length))
+        })
         .collect();
-    let ops: Vec<(Option<f64>, f64, bool)> = match cn {
-        4 => vec![
-            (geom_op("sq_plan", &rij_norm), 0.2, true),
-            (sq_op(center, neighbor_coords, &rij_norm), 0.1, true),
-            (geom_op("see_saw_rect", &rij_norm), 0.1, true),
-            (geom_op("tet", &rij_norm), 0.5, false),
-            (geom_op("tri_pyr", &rij_norm), 0.5, true),
-        ],
-        5 => vec![
-            (geom_op("pent_plan", &rij_norm), 1.0, true),
-            (geom_op("sq_pyr", &rij_norm), 0.5, true),
-            (geom_op("tri_bipyr", &rij_norm), 0.5, false),
-        ],
-        6 => vec![
-            (geom_op("pent_pyr", &rij_norm), 0.3, true),
-            (geom_op("oct", &rij_norm), 0.7, false),
-        ],
-        7 => vec![
-            (geom_op("hex_pyr", &rij_norm), 0.7, true),
-            (geom_op("pent_bipyr", &rij_norm), 0.3, false),
-        ],
-        8 => vec![(geom_op("hex_bipyr", &rij_norm), 1.0, false)],
-        _ => return false,
-    };
+    let frames = NeighborFrames::new(&directions);
     let mut open = 0.0;
     let mut total = 0.0;
-    for (op, weight, is_open) in ops {
-        if let Some(v) = op {
-            let c = v * weight;
-            total += c;
+    for &(parameter, weight, is_open) in weighted_parameters(cn) {
+        let value = match parameter {
+            OrderParameter::Angular(geometry) => geometry_order_parameter(geometry, &frames),
+            OrderParameter::SquareCoplanar => square_order_parameter(center, neighbor_coords, &directions),
+        };
+        if let Some(value) = value {
+            let contribution = value * weight;
+            total += contribution;
             if is_open {
-                open += c;
+                open += contribution;
             }
         }
     }
@@ -392,5 +382,19 @@ mod tests {
     fn low_cn_is_open_high_cn_is_closed() {
         assert!(oms_is_open(3, [0.0; 3], &[]));
         assert!(!oms_is_open(9, [0.0; 3], &[]));
+    }
+
+    #[test]
+    fn octahedron_is_closed_and_square_pyramid_is_open() {
+        let octahedron = [
+            [1.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, -1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, -1.0],
+        ];
+        assert!(!oms_is_open(6, [0.0; 3], &octahedron));
+        assert!(oms_is_open(5, [0.0; 3], &octahedron[..5]));
     }
 }

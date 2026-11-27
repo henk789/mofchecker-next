@@ -8,114 +8,6 @@ import numpy as np
 from mofchecker_next.diagnostics import AtomRef, Diagnostic
 
 
-def minimum_image_distance_py(frac_i, frac_j, lattice):
-    """Return minimum-image displacement for fractional coordinates.
-
-    ``delta_frac`` is r_ij in fractional coordinates: it points from atom i to
-    the selected periodic image of atom j.
-
-    The starting image follows ``image = -np.round(frac_j - frac_i)``.
-    NumPy rounds exact half-integers to the nearest even integer, so a
-    displacement of exactly ``+0.5`` or ``-0.5`` remains in the central image.
-
-    For skewed non-orthogonal cells, component-wise fractional wrapping can miss
-    the shortest Cartesian image. To avoid that MIC pitfall, this checks the 26
-    neighboring images around the rounded image and keeps the first exact tie.
-    """
-    frac_i = np.asarray(frac_i, dtype=float)
-    frac_j = np.asarray(frac_j, dtype=float)
-    lattice = np.asarray(lattice, dtype=float)
-
-    d = frac_j - frac_i
-    base_image = -np.round(d).astype(int)
-
-    best_image = base_image.copy()
-    best_delta_frac = d + best_image
-    best_delta_cart = best_delta_frac @ lattice
-    best_distance = float(np.linalg.norm(best_delta_cart))
-
-    offsets = [(0, 0, 0)]
-    offsets.extend(
-        (x, y, z)
-        for x in (-1, 0, 1)
-        for y in (-1, 0, 1)
-        for z in (-1, 0, 1)
-        if (x, y, z) != (0, 0, 0)
-    )
-    for offset in offsets[1:]:
-        image = base_image + np.array(offset, dtype=int)
-        delta_frac = d + image
-        delta_cart = delta_frac @ lattice
-        distance = float(np.linalg.norm(delta_cart))
-        if distance < best_distance:
-            best_image = image
-            best_delta_frac = delta_frac
-            best_distance = distance
-
-    return {
-        "delta_frac": best_delta_frac.tolist(),
-        "image": best_image.tolist(),
-        "distance": best_distance,
-    }
-
-
-def find_short_contacts_py(
-    frac_coords,
-    atomic_numbers,
-    lattice,
-    cutoff_matrix,
-    scale: float = 1.0,
-):
-    """Brute-force short-contact detection using supplied cutoffs."""
-    frac_coords = np.asarray(frac_coords, dtype=float)
-    atomic_numbers = [int(number) for number in atomic_numbers]
-    lattice = np.asarray(lattice, dtype=float)
-
-    contacts = []
-    for i in range(len(frac_coords) - 1):
-        zi = atomic_numbers[i]
-        for j in range(i + 1, len(frac_coords)):
-            zj = atomic_numbers[j]
-            cutoff = float(cutoff_matrix[zi][zj]) * scale
-            image_distance = minimum_image_distance_py(frac_coords[i], frac_coords[j], lattice)
-            distance = image_distance["distance"]
-            if distance < cutoff:
-                contacts.append(
-                    {
-                        "i": i,
-                        "j": j,
-                        "image_j": [int(v) for v in image_distance["image"]],
-                        "distance": distance,
-                        "cutoff": cutoff,
-                    }
-                )
-
-    contacts.sort(key=lambda c: (c["i"], c["j"], c["image_j"], c["distance"]))
-    return contacts
-
-
-def find_neighbor_candidates_py(frac_coords, lattice, cutoff: float):
-    """Brute-force scalar-cutoff neighbor candidates using the same MIC."""
-    frac_coords = np.asarray(frac_coords, dtype=float)
-    lattice = np.asarray(lattice, dtype=float)
-    candidates = []
-    for i in range(len(frac_coords) - 1):
-        for j in range(i + 1, len(frac_coords)):
-            image_distance = minimum_image_distance_py(frac_coords[i], frac_coords[j], lattice)
-            distance = image_distance["distance"]
-            if distance < cutoff:
-                candidates.append(
-                    {
-                        "i": i,
-                        "j": j,
-                        "image_j": [int(v) for v in image_distance["image"]],
-                        "distance": distance,
-                    }
-                )
-    candidates.sort(key=lambda c: (c["i"], c["j"], c["image_j"], c["distance"]))
-    return candidates
-
-
 def build_overlap_cutoff_matrix(
     atomic_numbers: Sequence[int],
     radii_by_atomic_number: Mapping[int, float],
@@ -149,21 +41,35 @@ def build_overlap_cutoff_matrix(
 
 
 def structure_to_arrays(structure):
-    """Extract array-like geometry inputs from a pymatgen Structure."""
-    frac_coords = np.asarray(structure.frac_coords, dtype=float).tolist()
+    """Overlap-kernel inputs: LLL-basis fractional coordinates, atomic numbers,
+    and the LLL lattice matrix.
+
+    pymatgen's ``Structure.distance_matrix`` (which MOFChecker 0.9.6 uses)
+    searches the 27 images around coordinates wrapped in the LLL-reduced basis;
+    in a skewed cell the unreduced basis can hide the shortest image.
+    """
+    lattice = structure.lattice
+    lll_frac_coords = np.asarray(lattice.get_lll_frac_coords(structure.frac_coords), dtype=float).tolist()
     atomic_numbers = [int(site.specie.Z) for site in structure]
-    lattice = np.asarray(structure.lattice.matrix, dtype=float).tolist()
-    return frac_coords, atomic_numbers, lattice
+    lll_matrix = np.asarray(lattice.lll_matrix, dtype=float).tolist()
+    return lll_frac_coords, atomic_numbers, lll_matrix
 
 
-def check_atomic_overlaps(structure, cutoff_matrix, scale: float = 1.0) -> list[Diagnostic]:
-    """Run the Rust short-contact kernel and return structured diagnostics."""
+def check_atomic_overlaps(structure, type_ids, cutoff_matrix, scale: float = 1.0) -> list[Diagnostic]:
+    """Diagnostics for pairs closer than ``cutoff_matrix[type_i][type_j] * scale``.
+
+    ``type_ids`` assigns each site a row of ``cutoff_matrix``; distances are
+    pymatgen's minimum-image distances.
+    """
     from mofchecker_next._rust import find_short_contacts
 
-    frac_coords, atomic_numbers, lattice = structure_to_arrays(structure)
-    contacts = find_short_contacts(frac_coords, atomic_numbers, lattice, cutoff_matrix, scale)
+    lll_frac_coords, _, lll_matrix = structure_to_arrays(structure)
+    type_ids = [int(type_id) for type_id in type_ids]
+    contacts = find_short_contacts(lll_frac_coords, type_ids, lll_matrix, cutoff_matrix, scale)
+    lll_mapping = np.asarray(structure.lattice.lll_mapping, dtype=float)
     diagnostics = []
     for contact in contacts:
+        image = tuple(int(round(v)) for v in np.asarray(contact["image_j"]) @ lll_mapping)
         diagnostics.append(
             Diagnostic(
                 check="atomic_overlap",
@@ -171,7 +77,7 @@ def check_atomic_overlaps(structure, cutoff_matrix, scale: float = 1.0) -> list[
                 message="Unphysically short interatomic distance",
                 atoms=[
                     AtomRef(index=int(contact["i"]), image=(0, 0, 0)),
-                    AtomRef(index=int(contact["j"]), image=tuple(int(v) for v in contact["image_j"])),
+                    AtomRef(index=int(contact["j"]), image=image),
                 ],
                 values={
                     "distance_angstrom": float(contact["distance"]),

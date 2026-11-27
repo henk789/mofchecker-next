@@ -180,7 +180,7 @@ def _fragment_xyz(structure, index: int, radius: float) -> str:
 def build(args) -> None:
     import networkx as nx
 
-    from mofchecker_next.checks.graph import build_structure_graph, connected_site_counts
+    from mofchecker_next.checks.graph import build_structure_graph
 
     manifest = json.loads((args.review_dir / "sample.json").read_text())
     old, new = _load(args.old_indices), _load(args.new_indices)
@@ -199,7 +199,7 @@ def build(args) -> None:
             continue
         structure = _structure(args.cif_dir / f"{structure_id}.cif")
         graph = build_structure_graph(structure)
-        counts = connected_site_counts(graph)
+        counts = Counter(node for edge in graph.graph.edges() for node in edge)
         simple = nx.Graph()
         simple.add_nodes_from(range(len(structure)))
         simple.add_edges_from((int(u), int(v)) for u, v, _ in graph.graph.edges(data=True) if u != v)

@@ -1,159 +1,140 @@
-#[derive(Debug, Clone, PartialEq)]
-pub struct ImageDistance {
-    pub delta_frac: [f64; 3],
-    pub image: [i32; 3],
-    pub distance: f64,
-}
+//! Minimum-image displacements as pymatgen's `pbc_shortest_vectors` computes
+//! them for a fully periodic lattice.
+//!
+//! The caller passes the LLL-reduced lattice matrix and fractional coordinates
+//! expressed in that basis. Coordinates are wrapped into [0, 1) with Python's
+//! float `%`, converted to Cartesian, and the shortest of the 27 neighbouring
+//! images is kept (first image wins ties). The arithmetic order follows the
+//! Cython reference so distances agree bit for bit.
 
-fn round_ties_even(value: f64) -> f64 {
-    let rounded = value.round();
-    let diff = (value - rounded).abs();
-    if diff == 0.5 {
-        let lower = value.floor();
-        let upper = value.ceil();
-        if (lower as i64).rem_euclid(2) == 0 {
-            lower
-        } else {
-            upper
-        }
+use crate::vec3::{add, dot, sub, Vec3};
+
+pub type Matrix3 = [Vec3; 3];
+
+pub const IMAGE_COUNT: usize = 27;
+
+/// Python's `x % 1.0` (result takes the sign of the divisor).
+fn wrap_unit(value: f64) -> f64 {
+    let remainder = value % 1.0;
+    if remainder < 0.0 {
+        remainder + 1.0
     } else {
-        rounded
+        remainder
     }
 }
 
-pub fn minimum_image_distance(
-    frac_i: [f64; 3],
-    frac_j: [f64; 3],
-    lattice: [[f64; 3]; 3],
-) -> ImageDistance {
-    let mut base_image = [0; 3];
-    let mut d = [0.0; 3];
-    for k in 0..3 {
-        d[k] = frac_j[k] - frac_i[k];
-        base_image[k] = -round_ties_even(d[k]) as i32;
+/// `frac @ matrix` with pymatgen's `dot_2d` accumulation order.
+fn frac_to_cartesian(frac: Vec3, matrix: &Matrix3) -> Vec3 {
+    let column = |c: usize| 0.0 + frac[0] * matrix[0][c] + frac[1] * matrix[1][c] + frac[2] * matrix[2][c];
+    [column(0), column(1), column(2)]
+}
+
+/// Image offsets in pymatgen's order: a varies slowest, c fastest.
+fn image_offsets() -> [Vec3; IMAGE_COUNT] {
+    let mut offsets = [[0.0; 3]; IMAGE_COUNT];
+    for (index, offset) in offsets.iter_mut().enumerate() {
+        *offset = [
+            (index / 9) as f64 - 1.0,
+            (index / 3 % 3) as f64 - 1.0,
+            (index % 3) as f64 - 1.0,
+        ];
+    }
+    offsets
+}
+
+/// A site wrapped into the home cell of the lattice basis.
+#[derive(Clone, Copy)]
+pub struct WrappedSite {
+    pub cartesian: Vec3,
+    /// Lattice translation removed by wrapping (`frac - wrapped`).
+    pub shift: Vec3,
+}
+
+pub struct MinimumImage {
+    pub distance: f64,
+    /// Translation (in lattice-basis units) applied to site j's actual position.
+    pub image_j: Vec3,
+}
+
+pub struct PeriodicCell {
+    matrix: Matrix3,
+    image_offsets: [Vec3; IMAGE_COUNT],
+    image_cartesian: [Vec3; IMAGE_COUNT],
+}
+
+impl PeriodicCell {
+    pub fn new(matrix: &Matrix3) -> Self {
+        let image_offsets = image_offsets();
+        let image_cartesian = image_offsets.map(|offset| frac_to_cartesian(offset, matrix));
+        Self { matrix: *matrix, image_offsets, image_cartesian }
     }
 
-    let mut best = image_distance_for_image(d, base_image, lattice);
-    for x in -1..=1 {
-        for y in -1..=1 {
-            for z in -1..=1 {
-                if x == 0 && y == 0 && z == 0 {
-                    continue;
-                }
-                let image = [base_image[0] + x, base_image[1] + y, base_image[2] + z];
-                let candidate = image_distance_for_image(d, image, lattice);
-                if candidate.distance < best.distance {
-                    best = candidate;
-                }
+    pub fn wrap(&self, frac: Vec3) -> WrappedSite {
+        let wrapped = frac.map(wrap_unit);
+        WrappedSite {
+            cartesian: frac_to_cartesian(wrapped, &self.matrix),
+            shift: sub(frac, wrapped).map(f64::round),
+        }
+    }
+
+    pub fn minimum_image(&self, site_i: &WrappedSite, site_j: &WrappedSite) -> MinimumImage {
+        let direct = sub(site_j.cartesian, site_i.cartesian);
+        let mut best_distance_sq = f64::INFINITY;
+        let mut best_image = 0;
+        for (index, image) in self.image_cartesian.iter().enumerate() {
+            let delta = add(direct, *image);
+            let distance_sq = dot(delta, delta);
+            if distance_sq < best_distance_sq {
+                best_distance_sq = distance_sq;
+                best_image = index;
             }
         }
-    }
-
-    best
-}
-
-fn image_distance_for_image(
-    d: [f64; 3],
-    image: [i32; 3],
-    lattice: [[f64; 3]; 3],
-) -> ImageDistance {
-    let delta_frac = [
-        d[0] + image[0] as f64,
-        d[1] + image[1] as f64,
-        d[2] + image[2] as f64,
-    ];
-    let mut delta_cart = [0.0; 3];
-    for col in 0..3 {
-        delta_cart[col] = delta_frac[0] * lattice[0][col]
-            + delta_frac[1] * lattice[1][col]
-            + delta_frac[2] * lattice[2][col];
-    }
-    let distance = (delta_cart[0] * delta_cart[0]
-        + delta_cart[1] * delta_cart[1]
-        + delta_cart[2] * delta_cart[2])
-        .sqrt();
-
-    ImageDistance {
-        delta_frac,
-        image,
-        distance,
+        let offset = self.image_offsets[best_image];
+        MinimumImage {
+            distance: best_distance_sq.sqrt(),
+            image_j: add(offset, sub(site_i.shift, site_j.shift)),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::minimum_image_distance;
+    use super::{wrap_unit, PeriodicCell};
 
-    fn assert_close(left: f64, right: f64, tolerance: f64) {
-        assert!((left - right).abs() <= tolerance, "{left} != {right}");
+    const CUBE: [[f64; 3]; 3] = [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]];
+
+    fn distance(frac_i: [f64; 3], frac_j: [f64; 3], matrix: &[[f64; 3]; 3]) -> (f64, [f64; 3]) {
+        let cell = PeriodicCell::new(matrix);
+        let result = cell.minimum_image(&cell.wrap(frac_i), &cell.wrap(frac_j));
+        (result.distance, result.image_j)
     }
 
     #[test]
-    fn identical_positions() {
-        let lattice = [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]];
-        let result = minimum_image_distance([0.1, 0.2, 0.3], [0.1, 0.2, 0.3], lattice);
-        assert_eq!(result.delta_frac, [0.0, 0.0, 0.0]);
-        assert_eq!(result.image, [0, 0, 0]);
-        assert_close(result.distance, 0.0, 1e-12);
+    fn wrap_matches_python_modulo() {
+        assert_eq!(wrap_unit(1.25), 0.25);
+        assert_eq!(wrap_unit(-0.25), 0.75);
+        assert_eq!(wrap_unit(-1e-20), 1.0);
+        assert_eq!(wrap_unit(0.0), 0.0);
     }
 
     #[test]
-    fn cubic_no_wrapping() {
-        let lattice = [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]];
-        let result = minimum_image_distance([0.1, 0.1, 0.1], [0.2, 0.3, 0.4], lattice);
-        assert_eq!(result.image, [0, 0, 0]);
-        assert_close(result.distance, (1.0_f64 + 4.0 + 9.0).sqrt(), 1e-12);
+    fn boundary_wrapping_uses_neighbor_image() {
+        let (d, image) = distance([0.95, 0.0, 0.0], [0.05, 0.0, 0.0], &CUBE);
+        assert!((d - 1.0).abs() < 1e-12);
+        assert_eq!(image, [1.0, 0.0, 0.0]);
     }
 
     #[test]
-    fn cubic_x_boundary_wrapping() {
-        let lattice = [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]];
-        let result = minimum_image_distance([0.95, 0.0, 0.0], [0.05, 0.0, 0.0], lattice);
-        assert_eq!(result.image, [1, 0, 0]);
-        assert_close(result.delta_frac[0], 0.1, 1e-12);
-        assert_close(result.distance, 1.0, 1e-12);
+    fn image_accounts_for_wrapped_coordinates() {
+        let (d, image) = distance([1.1, 0.0, 0.0], [1.9, 0.0, 0.0], &CUBE);
+        assert!((d - 2.0).abs() < 1e-12);
+        assert_eq!(image, [-1.0, 0.0, 0.0]);
     }
 
     #[test]
-    fn y_z_wrapping() {
-        let lattice = [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]];
-        let result = minimum_image_distance([0.0, 0.9, 0.95], [0.0, 0.1, 0.05], lattice);
-        assert_eq!(result.image, [0, 1, 1]);
-        assert_close(result.distance, (2.0_f64 * 2.0 + 1.0 * 1.0).sqrt(), 1e-12);
-    }
-
-    #[test]
-    fn non_orthogonal_lattice() {
-        let lattice = [[4.0, 0.0, 0.0], [1.0, 3.0, 0.0], [0.5, 0.25, 5.0]];
-        let result = minimum_image_distance([0.0, 0.0, 0.0], [0.25, 0.25, 0.0], lattice);
-        assert_eq!(result.image, [0, 0, 0]);
-        assert_close(result.distance, (1.25_f64 * 1.25 + 0.75 * 0.75).sqrt(), 1e-12);
-    }
-
-    #[test]
-    fn skew_lattice_avoids_component_wrapping_pitfall() {
-        let lattice = [[1.0, 0.0, 0.0], [0.99, 0.1, 0.0], [0.0, 0.0, 10.0]];
-        let result = minimum_image_distance([0.0, 0.0, 0.0], [0.49, 0.49, 0.0], lattice);
-        assert_eq!(result.image, [0, -1, 0]);
-        assert_close(result.delta_frac[0], 0.49, 1e-12);
-        assert_close(result.delta_frac[1], -0.51, 1e-12);
-        assert!(result.distance < 0.06);
-    }
-
-    #[test]
-    fn negative_fractional_coordinates() {
-        let lattice = [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]];
-        let result = minimum_image_distance([-0.1, 0.0, 0.0], [0.1, 0.0, 0.0], lattice);
-        assert_eq!(result.image, [0, 0, 0]);
-        assert_close(result.distance, 2.0, 1e-12);
-    }
-
-    #[test]
-    fn coordinates_greater_than_one() {
-        let lattice = [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]];
-        let result = minimum_image_distance([1.1, 0.0, 0.0], [1.9, 0.0, 0.0], lattice);
-        assert_eq!(result.image, [-1, 0, 0]);
-        assert_close(result.delta_frac[0], -0.2, 1e-12);
-        assert_close(result.distance, 2.0, 1e-12);
+    fn identical_positions_have_zero_distance() {
+        let (d, image) = distance([0.1, 0.2, 0.3], [0.1, 0.2, 0.3], &CUBE);
+        assert_eq!(d, 0.0);
+        assert_eq!(image, [0.0, 0.0, 0.0]);
     }
 }

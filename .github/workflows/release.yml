@@ -51,13 +51,13 @@ jobs:
           python -m pip install --find-links dist mofchecker-next
           python - <<'PY'
           import json
-          from mofchecker_next._rust import connected_components
+          from mofchecker_next._rust import bounded_simple_cycles_undirected
           from mofchecker_next.profiles import profile_manifest
           manifest = profile_manifest("next")
           assert manifest["resolved_profile"] == "next-dev-2"
           assert len(manifest["source_tree_sha256"]) == 64
           assert len(manifest["rust_extension_sha256"]) == 64
-          assert connected_components(3, [(0, 1)]) == [[0, 1], [2]]
+          assert bounded_simple_cycles_undirected(3, [(0, 1), (1, 2), (0, 2)], 16) == [[0, 1, 2]]
           json.dumps(manifest)
           PY
       - uses: actions/upload-artifact@v4

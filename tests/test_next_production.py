@@ -10,7 +10,8 @@ pytest.importorskip("pymatgen")
 from pymatgen.core import Lattice, Structure
 
 from mofchecker_next.batch import check_structure, is_valid, summarize_results
-from mofchecker_next.profiles import resolve_profile
+from mofchecker_next.descriptors import LEGACY_BATCH, MODERN_FULL, REFERENCE_096
+from mofchecker_next.profiles import V096_DEVIATIONS, resolve_profile
 
 
 def _probe():
@@ -36,7 +37,9 @@ def test_compatibility_profiles_are_locked():
     legacy = resolve_profile("0.9.6")
     modern = resolve_profile("2.0")
     assert asdict(legacy) == {
-        "id": "0.9.6", "descriptor_set": "legacy",
+        "id": "0.9.6",
+        "full_descriptors": REFERENCE_096,
+        "batch_descriptors": LEGACY_BATCH,
         "composite_name": "adit_mofasa_all_passed",
         "problem_flags": (
             "has_atomic_overlaps", "has_overcoordinated_c", "has_overcoordinated_n",
@@ -46,13 +49,19 @@ def test_compatibility_profiles_are_locked():
             "has_geometrically_exposed_metal",
         ),
         "presence_flags": ("has_carbon", "has_hydrogen", "has_metal"),
-        "status_groups": (), "report_only_fields": (), "legacy_input": True,
-        "corrected_carbon_images": False, "corrected_input": False,
+        "status_groups": (), "report_only_fields": (),
+        "reference_loading": True, "corrected_input": False, "reject_unordered": True,
+        "species_keying": "label", "undercoordination_rules": "0.9.6",
+        "corrected_carbon_images": False, "overcoordinated_carbon_excludes_boron": False,
+        "rare_earth_includes_sc_y": False, "stray_atoms_are_lone_molecules": True,
+        "component_algorithm": "supercell",
+        "oms_requires_metal": True, "eqeq_reference_labels": True,
         "total_charge": None, "eqeq_threshold": 3.0,
         "eqeq_charge_sum_tolerance": 1e-9, "provisional": False,
+        "deviations": V096_DEVIATIONS,
     }
     assert modern.id == "2.0"
-    assert modern.descriptor_set == "modern"
+    assert modern.full_descriptors == MODERN_FULL
     assert modern.problem_flags[-1] == "has_geometrically_exposed_metal"
     assert modern.presence_flags == ("has_carbon", "has_hydrogen", "has_metal")
     assert modern.eqeq_threshold == 4.0

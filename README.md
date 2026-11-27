@@ -3,12 +3,12 @@
 </h1>
 
 <p align="center">
-  <b>A fast, drop-in replacement for <a href="https://github.com/lamalab-org/mofchecker">MOFChecker</a> 2.0</b> — same diagnostics, same API, <b>~12× faster</b> on the geometric diagnostics (~7× with open-metal-site detection), built on Rust kernels and rustworkx graph algorithms.
+  <b>A fast, fault-tolerant drop-in replacement for <a href="https://github.com/lamalab-org/mofchecker">MOFChecker</a> 0.9.6</b> — identical results on all 20,374 QMOF structures, the same API and CLI flags, <b>23× faster</b> per core and 536 structures/s on one 64-core node.
 </p>
 
 <p align="center">
-    <a href="https://github.com/henk789/mofchecker-next/actions/workflows/release.yml">
-        <img alt="CI" src="https://github.com/henk789/mofchecker-next/actions/workflows/release.yml/badge.svg" />
+    <a href="https://github.com/henk789/mofchecker-next/actions/workflows/ci.yml">
+        <img alt="CI" src="https://github.com/henk789/mofchecker-next/actions/workflows/ci.yml/badge.svg" />
     </a>
     <a href="https://pypi.org/project/mofchecker-next/">
         <img alt="PyPI" src="https://img.shields.io/pypi/v/mofchecker-next" />
@@ -19,11 +19,11 @@
     <a href="https://github.com/henk789/mofchecker-next/blob/main/py/mofchecker_next/eqeq/LICENSE">
         <img alt="License" src="https://img.shields.io/pypi/l/mofchecker-next" />
     </a>
-    <img alt="Speedup" src="https://img.shields.io/badge/vs%20MOFChecker%202.0-~12%C3%97%20faster-brightgreen" />
+    <img alt="Speedup" src="https://img.shields.io/badge/vs%20MOFChecker%200.9.6-23%C3%97%20faster-brightgreen" />
     <img alt="Built with Rust" src="https://img.shields.io/badge/built%20with-Rust%20%2B%20PyO3-orange" />
 </p>
 
-Designed for the workloads where the original is painful: **validating thousands of model-generated MOFs** (e.g. from a diffusion model), where the slow paths — floating-solvent extraction and dimensionality — dominate.
+Designed for the workloads where the original is painful: **validating thousands of model-generated MOFs** (e.g. from a diffusion model). Every structure runs in an isolated worker with a hard timeout, so a pathological CIF costs one error record, never the run.
 
 ## 💪 Getting started
 
@@ -62,13 +62,13 @@ CIF-label element parsing, unsplit floating-component flag, CIF parsing,
 symmetry, and primitive defaults. It is the default; request `mode="2.0"`
 explicitly for newer behavior.
 
-Validating many structures? `mofchecker_next.batch` parallelizes across structures, builds each graph once, and never aborts the run on a single bad structure:
+Validating many structures? `mofchecker_next.batch` parallelizes across structures and never aborts the run on a single bad structure:
 
 ```python
 from mofchecker_next.batch import check_structures
 
-# inputs may be CIF paths, pymatgen Structures, ASE Atoms, or a mix
-results = check_structures(inputs, n_workers=16)          # 0.9.6, all CPUs
+results = check_structures("runs/epoch_200/")             # a folder: 0.9.6 mode, all CPUs
+results = check_structures(["samples.extxyz", "best/*.cif", my_structure, my_atoms], n_workers=16)
 modern_results = check_structures(inputs, n_workers=16, mode="2.0")
 next_results = check_structures(inputs, n_workers=16, mode="next")
 bad = [r for r in results if r["has_atomic_overlaps"]]
@@ -77,7 +77,42 @@ bad = [r for r in results if r["has_atomic_overlaps"]]
 fast = check_structures(inputs, descriptors=["has_atomic_overlaps", "has_overcoordinated_c"])
 ```
 
-The CLI also defaults to 0.9.6; use `mofchecker-next --mode next <CIFs...>` for corrected shadow scoring or `--mode 2.0` for compatibility auditing. Each result is a dict with `index`, `id`, `n_atoms`, and the requested descriptors. A structure that fails gets an `error` field (`on_error="record"`) instead of aborting the batch; an error in any composite field yields an indeterminate verdict and is invalid in `valid_rate_incl_errors`.
+### Inputs
+
+Everywhere a structure is accepted — `check_structures`, both CLIs — you can pass any mix of:
+
+| Input | Becomes |
+|---|---|
+| pymatgen `Structure`, ASE `Atoms` | one structure each |
+| `.cif` / `.cif.gz` | one structure (read exactly as MOFChecker 0.9.6 does) |
+| `.xyz` / `.extxyz` | **one structure per frame**; the cell comes from the extended-XYZ `Lattice="..."` header, results are named `file.extxyz@3` |
+| `POSCAR*`, `CONTCAR*`, `.vasp`, and anything else `Structure.from_file` reads | one structure |
+| a folder | every file above, recursively (hidden folders skipped), in sorted order |
+| a list file (`.txt`, `.lst`, `.list`) | one file, folder or glob per line, `#` comments |
+| a glob such as `"runs/**/sample_*.cif"` | every match |
+
+A file that cannot be read (no periodic cell, malformed, missing list entry) becomes one result with an `error` field; only a path you name directly that does not exist stops the call. For a single structure, `MOFChecker.from_file(path, frame=None)` picks the matching constructor: `from_cif` for CIFs, `from_ase` for XYZ frames, and 0.9.6's generic file loader otherwise.
+
+Each result is a dict with `index`, `id`, `source` (absolute path, plus `@frame` for XYZ), `n_atoms`, and the requested descriptors. A structure that fails gets an `error` field (`on_error="record"`) instead of aborting the batch; an error in any composite field yields an indeterminate verdict and is invalid in `valid_rate_incl_errors`.
+
+### Command line
+
+`mofchecker-compat` is a drop-in for the official `mofchecker` command: the same flags and defaults (`--primitive` on, `-d/--descriptors` repeatable) and the same JSON list on stdout, computed in parallel and printed in input order.
+
+```bash
+mofchecker-compat structures/*.cif > descriptors.json
+mofchecker-compat -d has_lone_molecule -d has_high_charges --no-primitive a.cif b.cif
+```
+
+`mofchecker-next` is the batch tool for large runs. It takes the same inputs as `check_structures`, also defaults to 0.9.6 (`--mode 2.0` / `--mode next` select the other profiles), accepts `-d`, `--all_descriptors` and `--primitive/--no-primitive`, and streams one JSON line per structure as it finishes, so an interrupted run loses nothing and `--resume` continues it:
+
+```bash
+mofchecker-next generated/ samples.extxyz --output_results_jsonl results.jsonl --output_json summary.json \
+    --n_workers 64 --timeout_s 600 --memory_limit_gb 8
+mofchecker-next generated/ samples.extxyz --output_results_jsonl results.jsonl --resume   # after an interruption
+```
+
+**Fault tolerance.** A supervisor hands each worker one structure at a time. A structure that exceeds `--timeout_s` is killed and recorded as a timeout; a worker that crashes (segfault, out-of-memory) is replaced and its structure retried once before it is recorded as a crash. Workers fork from a parent that has already imported the heavy dependencies, so replacing one takes milliseconds. Each worker sizes its Rust thread pool to its share of the CPUs the job may use (the Slurm/cgroup allocation, not the whole node).
 
 ## 🚀 Installation
 
@@ -93,54 +128,59 @@ pip install git+https://github.com/henk789/mofchecker-next.git
 
 ## ✨ Why use it
 
-- ⚡ **Fast.** On 150-atom QMOF MOFs, the geometric diagnostic set runs in **~101 ms/structure** single-core vs **~1.20 s** for MOFChecker 2.0 (**~12×**); **~77 structures/s** across 10 cores. The win is the floating-solvent and 3D-connectivity paths, ported off networkx onto rustworkx; the numeric kernels (distances, contacts, connected components, OMS Voronoi/order-parameters, EQeq) are Rust.
-- 🔌 **Drop-in.** `MOFChecker`-compatible class — same properties, same `get_mof_descriptors()`. Switch the import and existing code keeps working.
-- ✅ **Legacy parity-verified.** 0 disagreements with MOFChecker 0.9.6 over all 325,984 full-QMOF descriptor comparisons. The 2.0 mode is near-parity, not yet a full exact port. See **Parity** below.
-- 📦 **Built for batches.** Parallel `check_structures`, graph built once per structure, failures isolated.
-- 🔋 **Bit-exact charges.** `has_high_charges` is a faithful Rust port of EQeq (bit-exact equilibrated charges).
-- 🔁 **Reproducible.** `symmetry_hash` is deterministic (the reference's depends on Python hash randomization).
+- ⚡ **Fast.** 23× faster than MOFChecker 0.9.6 per core and 14× at 56 workers on the same CIFs; the full 20,374-structure QMOF set takes 38 s on one 64-core node (official 0.9.6: about 12 min on 32 workers).
+- ✅ **Exact.** 0 disagreements with `mofchecker==0.9.6` across all 26 descriptors on all 20,374 QMOF CIFs (835,334 comparisons, two loading protocols). See **Parity**.
+- 🛡️ **Fault-tolerant.** Per-structure hard timeouts, crash isolation with retry, memory limits, streamed results and resume.
+- 🔌 **Drop-in.** `MOFChecker` keeps 0.9.6's constructor, `from_cif`, properties and `get_mof_descriptors()`; `mofchecker-compat` keeps its CLI.
+- 🔁 **Reproducible.** `symmetry_hash` is deterministic (the reference's depends on `PYTHONHASHSEED`), and every batch result records the profile and a source/extension fingerprint.
 
 ## ⚡ Performance
 
-30 QMOF relaxed 150-atom MOFs, cold batch (each structure processed once), MOFChecker 2.0 vs mofchecker-next on identical inputs, dedicated compute node, 1 vs 10 cores. Reproduce with `scripts/benchmark_throughput.py` (the structure set is pinned + fingerprinted so before/after runs are comparable).
+500 randomly drawn QMOF CIFs (seed 0, pinned by `scripts/benchmark.py`), all 26 MOFChecker 0.9.6 descriptors through `from_cif`, wall-clock including worker start-up, 64-core node:
 
-**Geometric diagnostic set** (the structural/graph checks; excludes open-metal-site detection):
+| Workers | MOFChecker 0.9.6 | mofchecker-next | Speedup |
+|---:|---:|---:|---:|
+| 1 | 739 s (0.68 /s) | 32 s (15.7 /s) | **23×** |
+| 56 | 47.6 s (10.5 /s) | 3.3 s (150 /s) | **14×** |
 
-| | per structure | throughput | speedup |
-|---|---:|---:|---:|
-| MOFChecker 2.0 — 1 core | 1201 ms | 0.8 /s | 1× |
-| **mofchecker-next — 1 core** | **101 ms** | **9.9 /s** | **11.9×** |
-| MOFChecker 2.0 — 10 cores | 162 ms | 6.2 /s | 1× |
-| **mofchecker-next — 10 cores** | **13.1 ms** | **76.6 /s** | **12.4×** |
+At 56 workers the 500-structure run is dominated by start-up; the full QMOF set (20,374 CIFs, 56 workers) runs at 536 structures/s.
 
-**Full geometric suite** (includes `has_oms` open-metal-site order parameters):
-
-| | per structure | throughput | speedup |
-|---|---:|---:|---:|
-| MOFChecker 2.0 — 1 core | 1535 ms | 0.7 /s | 1× |
-| **mofchecker-next — 1 core** | **140 ms** | **7.1 /s** | **10.9×** |
-| MOFChecker 2.0 — 10 cores | 197 ms | 5.1 /s | 1× |
-| **mofchecker-next — 10 cores** | **20.0 ms** | **49.9 /s** | **9.8×** |
-
-Where the speedup comes from — it is concentrated in one check. MOFChecker's floating-solvent detection (`has_lone_molecule`) builds a 3×3×3 supercell graph via pymatgen `StructureGraph.__mul__` (networkx `union`/`relabel` of 27 copies, ~940 ms/structure here) and 3D-connectivity runs Larsen dimensionality over networkx. These are replaced by direct integer image-offset algorithms on a rustworkx graph — O(N+E), no supercell — making `has_lone_molecule` ~94× faster (~940 ms → ~10 ms); it dominates the reference's runtime, so it drives the speedup. `has_oms` now uses Rust for Voronoi facet-neighbor selection and pymatgen-compatible local order-parameter formulas. Speedup also grows with structure size and is higher on generated/distorted structures (more disconnected fragments).
+Per-structure cost on one core (119 atoms on average) is about 125 ms: about 40 ms parsing and symmetrising the CIF with pymatgen exactly as 0.9.6 does, about 40 ms EQeq (`has_high_charges`), and the rest spread over the graph checks.
 
 ## ⚙️ How it works
 
-Python owns CIF/structure loading, pymatgen integration, and orchestration. The heavy lifting is delegated:
+Every check runs the reference's algorithm, rewritten where the original is slow, and each rewrite is validated against the original on full QMOF:
 
-- **Rust** (`_rust` PyO3 extension): minimum-image distances, short contacts, neighbor candidates, connected components, graph degrees, OMS Voronoi/order-parameters, and the EQeq charge solve.
-- **rustworkx** (`checks/_subgraph_rx.py`): floating-solvent / lone-molecule detection (finite connected components via an image-offset consistency test) and Larsen dimensionality (rank of the lattice-image vectors a component spans). These replace the networkx-heavy paths.
-- **structuregraph_helpers** is retained for the logic-critical, non-hot pieces it does well: graph construction (tuned VESTA cutoffs) and the Weisfeiler–Lehman graph hashes.
-
-The structure graph is built once per `MOFChecker` and reused across all checks.
+- **Bond graph** (`checks/graph.py`): the same pymatgen neighbor-search kernel with the same arguments as `CutOffDictNN`, without building a Python object per neighbor; the graph is identical to `structuregraph_helpers.get_structure_graph`, edge order included.
+- **Floating molecules** (`checks/periodic_components.py`): an integer emulation of `get_subgraphs_as_molecules`' 3x3x3 supercell, including its quirks (bond matching, rounding on wrap, last-parallel-edge wins); about 60x faster, with the original as fallback for float-sensitive inputs (~0.1% of QMOF).
+- **Dimensionality**: the rank of the lattice translations spanned by each component's cycles, computed exactly with integers (pymatgen's Larsen algorithm runs thousands of small SVDs).
+- **Graph and scaffold hashes** (`checks/graph_hashes.py`): the same Weisfeiler-Lehman hash on a simple graph built once, instead of deep-copying the pymatgen graph per hash.
+- **Neighbor lists** (`checks/context.py`): `get_connected_sites` reproduced bit for bit, tie order included, without constructing `PeriodicSite`s.
+- **Rust** (`_rust` PyO3 extension): short contacts in the LLL-reduced cell, bounded cycle enumeration, OMS Voronoi shells (qhull) and order parameters, and the EQeq charge solve, which evaluates each atom pair once and stays bit-identical to EQeq.
 
 ## ✅ Parity
 
-- **Legacy default (`mode="0.9.6"`):** 0 disagreements over 325,984 comparisons (all 20,374 QMOF CIFs × 16 shared Boolean diagnostics) against pinned `mofchecker==0.9.6`, with identical 16,259/20,374 = 79.8027% composite validity and zero errors.
-- **2.0 mode:** exact on the original 250-real-QMOF and reference-CIF harnesses, but **not established as full parity**. The enriched 256-QMOF audit has 1/4096 descriptor disagreement (`has_lone_molecule`), an intentional corrected periodic-component result. A full 20,374-QMOF exact 2.0 audit has not been completed.
-- **Generated (distorted) structures:** the same corrected floating-component algorithm can differ from 2.0 when a finite molecule wraps a cell boundary.
+`scripts/parity.py` against the official `mofchecker==0.9.6` outputs on all 20,374 QMOF CIFs:
 
-Reproduce: `scripts/qmof_parity.py` (real QMOFs), `scripts/generated_parity.py` (generated CIFs), `scripts/validate_subgraph_rx.py` (floating-solvent port). Point them at a local QMOF CIF directory with `QMOF_DIR=...`.
+| Protocol | Fields | Comparisons | Disagreements | Errors |
+|---|---|---:|---:|---:|
+| `MOFChecker.from_cif` (0.9.6 defaults) | all 26 descriptors | 529,724 | 0 | 0 |
+| `Structure.from_file`, no symmetrisation or primitive cell | 15 composite fields | 305,610 | 0 | 0 |
+
+`symmetry_hash` counts as equal when it hashes the same Wyckoff-letter set in another order, because the reference's value depends on `PYTHONHASHSEED`. The documented deviations are in `profiles.V096_DEVIATIONS`.
+
+Reproduce:
+
+```bash
+# inside an environment with the official mofchecker installed
+python scripts/reference_run.py --cif_dir QMOF --out reference.jsonl --workers 32
+# in the mofchecker-next environment
+python scripts/parity.py --reference reference.jsonl --cif_dir QMOF --workers 56 --report parity.json
+python scripts/benchmark.py --cif_dir QMOF --sample 500 --workers 1 56 --reference_python REF/bin/python
+python scripts/validate_ports.py --cif_dir QMOF --workers 56     # fast rewrites vs the code they replace
+```
+
+`mode="2.0"` reproduces MOFChecker 2.0's rules (same supercell floating-molecule algorithm) but has not had a full 20,374-QMOF audit. `mode="next"` is the corrected evaluator described above; it deliberately differs from both references.
 
 Parity says which reference a mode reproduces, not which reference is right. For
 that, `scripts/undercoordination_review.py` builds a blinded, protocol-matched,
@@ -153,20 +193,16 @@ validation plan is [`docs/NEXT_MODE_PLAN.md`](docs/NEXT_MODE_PLAN.md).
 
 ## ⚠️ Limitations & deliberate differences
 
-- **The default favors literature parity over speed.** `mode="0.9.6"` uses the
-  reference's supercell floating-component algorithm; explicit `mode="2.0"`
-  keeps the faster corrected implementation.
-- **Healing not implemented.** `adding_hydrogen` / `adding_linker` raise `NotImplementedError`.
+- **Floating molecules follow the reference heuristic in 0.9.6 and 2.0 modes.** It misses finite molecules longer than about two cell lengths and can mistake a 1D chain bonded to its own image twice for a molecule (e.g. qmof-dca8305). `mode="next"` uses an exact periodic finite-component test instead.
 - **No porosity.** `is_porous` returns `None` (no bundled Zeo++).
+- **Healing not implemented.** `adding_hydrogen` / `adding_linker` raise `NotImplementedError`.
+- **Inputs the reference mis-parses are errors.** In 0.9.6 mode a CIF without any symmetry information raises instead of being silently mangled, and non-finite EQeq charges are reported as errors.
 - **`mode="2.0"` uses real elements for `has_high_charges`.** MOFChecker hands EQeq a
   pymatgen CIF and EQeq's parser reads two characters of the `<symbol><index>`
   label column, so one-letter elements (`C1`, `O2`, `U0`) miss its table and fall
-  back to hydrogen's ionization row; structures where nothing matches score
-  all-zero charges. `mode="2.0"` uses the correct elements; the default
-  `mode="0.9.6"` reproduces the reference behaviour bit-exactly.
-- **`has_lone_molecule` is *more* correct than the reference.** MOFChecker 2.0's supercell + in-cell-filter heuristic silently misses finite molecules that wrap the unit-cell boundary (the origin-cell copy is truncated at the supercell face). mofchecker-next detects them via a topological finite-component test. This is the only descriptor that ever disagrees with the reference, only on pathological/distorted structures (0 disagreements on real QMOFs).
-- **Graph construction is still the floor.** pymatgen's VESTA neighbor-finding is unchanged; the speedup is in the graph *algorithms*, not bond perception.
-- **Determinism.** `symmetry_hash` is deterministic by design and will not match the reference's randomized value across runs.
+  back to hydrogen's ionization row. The default `mode="0.9.6"` reproduces the
+  reference behaviour bit-exactly.
+- **pymatgen version.** Parity was established with pymatgen 2025.10.7 against reference outputs produced with pymatgen 2024.11.13.
 
 ## ⚖️ License
 
@@ -183,16 +219,18 @@ The MOFChecker 2.0 checkout used as the behavioral oracle (ANCSA 1.0) is **not**
 python -m maturin develop --release          # build the Rust extension into the venv
 python -m pytest -q                          # Python tests
 cargo test --release --manifest-path rust/Cargo.toml   # Rust tests
-# Source builds need libclang available for qhull-sys/bindgen.
+# Source builds need libclang for qhull-sys/bindgen (LIBCLANG_PATH, and on some
+# systems BINDGEN_EXTRA_CLANG_ARGS="-I$(gcc -print-file-name=include)").
 ```
 
 **Layout**
 
-- `py/mofchecker_next/` — Python package (`checks/`, `diagnostics.py`, the `eqeq` subpackage).
-- `py/mofchecker_next/checks/_subgraph_rx.py` — rustworkx floating-solvent + dimensionality.
-- `rust/` — the `_rust` PyO3 extension (geometry + OMS + EQeq kernels).
-- `scripts/` — parity harnesses and the speed benchmark.
-- `tests/` — Rust and Python unit tests.
+- `py/mofchecker_next/core.py` — the `MOFChecker` class; `profiles.py` holds every behavioural difference between modes.
+- `py/mofchecker_next/checks/` — one module per topic (graph, components, coordination, metal sites, linker charges, hashes).
+- `py/mofchecker_next/engine.py`, `batch.py`, `cli.py`, `compat_cli.py` — fault-tolerant worker pool, batch API, CLIs.
+- `rust/` — the `_rust` PyO3 extension (contacts, cycles, OMS, EQeq kernels).
+- `scripts/` — `reference_run.py`, `parity.py`, `benchmark.py`, `validate_ports.py`, and the undercoordination review.
+- `tests/` — Rust and Python unit tests; CI runs both (`.github/workflows/ci.yml`).
 - `docs/DIAGNOSTIC_INVENTORY.md` — per-diagnostic parity status.
 
 **Making a release** — wheels are built and published by `.github/workflows/release.yml` via PyPI Trusted Publishing on a version tag:

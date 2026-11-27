@@ -36,11 +36,10 @@ def test_next_only_uses_connected_image_vectors_for_pbc_carbon_angle():
     )
     image_a = SimpleNamespace(index=1, site=SimpleNamespace(specie=structure[1].specie, coords=np.array([-2.0, 0, 0])))
     image_b = SimpleNamespace(index=2, site=SimpleNamespace(specie=structure[2].specie, coords=np.array([4.0, 0, 0])))
-    graph = SimpleNamespace(get_connected_sites=lambda i: [image_a, image_b] if i == 0 else [])
     parity = MOFChecker(structure, mode="2.0")
     corrected = MOFChecker(structure, mode="next")
-    parity.__dict__["graph"] = graph
-    corrected.__dict__["graph"] = graph
+    for checker in (parity, corrected):
+        checker._context.connected_sites = lambda i: [image_a, image_b] if i == 0 else []
     assert parity.undercoordinated_c_indices == [0]
     assert corrected.undercoordinated_c_indices == []
 

@@ -1,45 +1,36 @@
-import random
-
+import numpy as np
 import pytest
 from pymatgen.core import Lattice, Structure
 
-from mofchecker_next._rust import find_neighbor_candidates, find_short_contacts
-from mofchecker_next.checks.geometry import build_overlap_cutoff_matrix, check_atomic_overlaps, find_short_contacts_py
-from mofchecker_next.checks.geometry import find_neighbor_candidates_py
-from mofchecker_next.checks.geometry import overcoordinated_hydrogen_indices
+from mofchecker_next._rust import find_short_contacts
+from mofchecker_next.checks.geometry import (
+    build_overlap_cutoff_matrix,
+    check_atomic_overlaps,
+    overcoordinated_hydrogen_indices,
+    structure_to_arrays,
+)
 
 
-def assert_contacts_match(left, right):
-    assert len(left) == len(right)
-    for left_contact, right_contact in zip(left, right):
-        assert left_contact["i"] == right_contact["i"]
-        assert left_contact["j"] == right_contact["j"]
-        assert left_contact["image_j"] == right_contact["image_j"]
-        assert abs(left_contact["distance"] - right_contact["distance"]) <= 1e-10
-        assert abs(left_contact["cutoff"] - right_contact["cutoff"]) <= 1e-12
+def all_pair_distances(structure):
+    """Kernel distances for every pair i < j, via an unreachable cutoff."""
+    lll_frac_coords, _, lll_matrix = structure_to_arrays(structure)
+    contacts = find_short_contacts(lll_frac_coords, [0] * len(structure), lll_matrix, [[1e30]], 1.0)
+    return {(c["i"], c["j"]): c["distance"] for c in contacts}
 
 
-def assert_neighbor_candidates_match(left, right):
-    assert len(left) == len(right)
-    for left_candidate, right_candidate in zip(left, right):
-        assert left_candidate["i"] == right_candidate["i"]
-        assert left_candidate["j"] == right_candidate["j"]
-        assert left_candidate["image_j"] == right_candidate["image_j"]
-        assert abs(left_candidate["distance"] - right_candidate["distance"]) <= 1e-10
+def assert_distances_match_pymatgen(structure):
+    reference = structure.distance_matrix
+    distances = all_pair_distances(structure)
+    n = len(structure)
+    assert len(distances) == n * (n - 1) // 2
+    for (i, j), distance in distances.items():
+        assert abs(distance - reference[i, j]) <= 1e-9
 
 
-def test_python_short_contacts_expected_values():
-    frac_coords = [[0.0, 0.0, 0.0], [0.05, 0.0, 0.0], [0.5, 0.5, 0.5]]
-    atomic_numbers = [6, 6, 8]
-    lattice = [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]]
-    cutoff_matrix = [[0.0 for _ in range(9)] for _ in range(9)]
-    cutoff_matrix[6][6] = 0.76
-    cutoff_matrix[6][8] = 0.66
-    cutoff_matrix[8][6] = 0.66
-    contacts = find_short_contacts_py(frac_coords, atomic_numbers, lattice, cutoff_matrix)
-    assert contacts == [
-        {"i": 0, "j": 1, "image_j": [0, 0, 0], "distance": 0.5, "cutoff": 0.76}
-    ]
+def overlap_indices(structure, radius=0.76):
+    type_ids = [0] * len(structure)
+    diagnostics = check_atomic_overlaps(structure, type_ids, [[radius]])
+    return sorted({atom.index for diagnostic in diagnostics for atom in diagnostic.atoms})
 
 
 def test_overlap_cutoff_matrix_uses_minimum_radii():
@@ -57,59 +48,62 @@ def test_overlap_cutoff_matrix_default_radius():
 
 
 def test_overlap_cutoff_matrix_missing_radius_errors():
-    try:
+    with pytest.raises(KeyError, match="118"):
         build_overlap_cutoff_matrix([1, 118], {1: 0.31})
-    except KeyError as exc:
-        assert "118" in str(exc)
-    else:
-        raise AssertionError("Expected missing radius to raise KeyError")
 
 
-def test_rust_short_contacts_match_python():
-    frac_coords = [[0.0, 0.0, 0.0], [0.05, 0.0, 0.0], [0.99, 0.0, 0.0]]
-    atomic_numbers = [1, 1, 1]
+def test_short_contacts_expected_values():
+    frac_coords = [[0.0, 0.0, 0.0], [0.05, 0.0, 0.0], [0.5, 0.5, 0.5]]
     lattice = [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]]
-    cutoff_matrix = [[0.0, 0.0], [0.0, 0.7]]
-    python = find_short_contacts_py(frac_coords, atomic_numbers, lattice, cutoff_matrix)
-    rust = find_short_contacts(frac_coords, atomic_numbers, lattice, cutoff_matrix, 1.0)
-    assert_contacts_match(rust, python)
+    cutoff_matrix = [[0.76, 0.66], [0.66, 0.66]]
+    contacts = find_short_contacts(frac_coords, [0, 0, 1], lattice, cutoff_matrix, 1.0)
+    assert contacts == [{"i": 0, "j": 1, "image_j": [0.0, 0.0, 0.0], "distance": 0.5, "cutoff": 0.76}]
 
 
-def test_randomized_rust_vs_python_short_contacts():
-    rng = random.Random(8675309)
-    lattice = [[10.0, 0.0, 0.0], [0.5, 9.0, 0.0], [0.25, 0.5, 8.0]]
-    cutoff_matrix = [[0.0 for _ in range(9)] for _ in range(9)]
-    for zi in (1, 6, 8):
-        for zj in (1, 6, 8):
-            cutoff_matrix[zi][zj] = 1.0
-
-    for _ in range(50):
-        n = 8
-        frac_coords = [[rng.uniform(-0.25, 1.25) for _ in range(3)] for _ in range(n)]
-        atomic_numbers = [rng.choice([1, 6, 8]) for _ in range(n)]
-        python = find_short_contacts_py(frac_coords, atomic_numbers, lattice, cutoff_matrix)
-        rust = find_short_contacts(frac_coords, atomic_numbers, lattice, cutoff_matrix, 1.0)
-        assert_contacts_match(rust, python)
+def test_distances_match_pymatgen_distance_matrix_in_skewed_cells():
+    rng = np.random.default_rng(1729)
+    for _ in range(100):
+        lengths = rng.uniform(3.0, 12.0, 3)
+        angles = rng.uniform(3.0, 177.0, 3)
+        try:
+            lattice = Lattice.from_parameters(*lengths, *angles)
+        except ValueError:
+            continue
+        if not np.isfinite(lattice.volume) or lattice.volume < 1.0:
+            continue
+        structure = Structure(lattice, ["C"] * 6, rng.uniform(-1.5, 2.5, (6, 3)))
+        assert_distances_match_pymatgen(structure)
 
 
-def test_neighbor_candidates_match_python_expected_values():
-    frac_coords = [[0.0, 0.0, 0.0], [0.04, 0.0, 0.0], [0.5, 0.5, 0.5]]
-    lattice = [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]]
-    python = find_neighbor_candidates_py(frac_coords, lattice, 0.5)
-    rust = find_neighbor_candidates(frac_coords, lattice, 0.5)
-    assert_neighbor_candidates_match(rust, python)
-    assert rust == [{"i": 0, "j": 1, "image_j": [0, 0, 0], "distance": 0.4}]
+def test_skewed_cell_overlap_missed_by_unreduced_image_search():
+    # 0.9.6 flags the 0.655 A contact between sites 0 and 2 (gamma ~ 3 deg).
+    lattice = Lattice(
+        [
+            [4.421005818743957, 0.0, 0.0],
+            [38.338155683771745, 2.226803855575615, 0.0],
+            [7.8486398668062165, -8.291170039500514, 1.0044702505265084],
+        ]
+    )
+    structure = Structure(
+        lattice,
+        ["C", "C", "O"],
+        [
+            [0.9734602747664127, 0.29840122301687566, 0.3139860020343368],
+            [0.8917110704451572, 0.5851629398909081, 0.47130966518183137],
+            [0.7732770096488164, 0.030346007662471197, 0.7069650956556235],
+        ],
+    )
+    assert_distances_match_pymatgen(structure)
+    radii = {6: 0.76, 8: 0.66}
+    type_ids = [site.specie.Z for site in structure]
+    diagnostics = check_atomic_overlaps(structure, type_ids, build_overlap_cutoff_matrix(type_ids, radii))
+    pairs = {(d.atoms[0].index, d.atoms[1].index) for d in diagnostics}
+    assert (0, 2) in pairs
 
 
-def test_randomized_neighbor_candidates_match_python():
-    rng = random.Random(10101)
-    lattice = [[9.0, 0.0, 0.0], [0.7, 8.0, 0.0], [0.4, 0.2, 7.0]]
-    for _ in range(50):
-        frac_coords = [[rng.uniform(-0.5, 1.5) for _ in range(3)] for _ in range(10)]
-        cutoff = rng.uniform(0.5, 2.0)
-        python = find_neighbor_candidates_py(frac_coords, lattice, cutoff)
-        rust = find_neighbor_candidates(frac_coords, lattice, cutoff)
-        assert_neighbor_candidates_match(rust, python)
+def test_near_duplicate_atoms_overlap():
+    structure = Structure(Lattice.cubic(10.0), ["C", "C", "C"], [[0.1, 0.2, 0.3], [0.1, 0.2, 0.3 + 1e-9], [0.6, 0.6, 0.6]])
+    assert overlap_indices(structure) == [0, 1]
 
 
 def test_overcoordinated_hydrogen_indices_use_pymatgen_neighbors():
@@ -123,36 +117,35 @@ def test_overcoordinated_hydrogen_indices_use_pymatgen_neighbors():
 
 def test_atomic_overlap_periodic_boundary_diagnostic_image():
     structure = Structure(Lattice.cubic(10.0), ["C", "C"], [[0.99, 0.0, 0.0], [0.01, 0.0, 0.0]])
-    cutoff_matrix = build_overlap_cutoff_matrix([6, 6], {6: 0.76})
-    diagnostics = check_atomic_overlaps(structure, cutoff_matrix)
+    diagnostics = check_atomic_overlaps(structure, [0, 0], [[0.76]])
     assert len(diagnostics) == 1
     assert diagnostics[0].atoms[1].image == (1, 0, 0)
     assert diagnostics[0].values["distance_angstrom"] == pytest.approx(0.2)
 
 
-def test_atomic_overlap_skew_cell_diagnostic():
+def test_atomic_overlap_skew_cell_diagnostic_image_is_in_structure_basis():
     structure = Structure(
         Lattice([[1.0, 0.0, 0.0], [0.99, 0.1, 0.0], [0.0, 0.0, 10.0]]),
         ["C", "C"],
         [[0.0, 0.0, 0.0], [0.49, 0.49, 0.0]],
     )
-    cutoff_matrix = build_overlap_cutoff_matrix([6, 6], {6: 0.76})
-    diagnostics = check_atomic_overlaps(structure, cutoff_matrix)
+    diagnostics = check_atomic_overlaps(structure, [0, 0], [[0.76]])
     assert len(diagnostics) == 1
-    assert diagnostics[0].atoms[1].image == (0, -1, 0)
+    image = diagnostics[0].atoms[1].image
+    shifted = structure.lattice.get_cartesian_coords(structure[1].frac_coords + np.array(image))
+    distance = np.linalg.norm(shifted - structure[0].coords)
+    assert distance == pytest.approx(diagnostics[0].values["distance_angstrom"])
 
 
-def test_atomic_overlap_hydrogen_and_metal_nonmetal_cases():
+def test_atomic_overlap_type_ids_select_cutoffs():
     h_structure = Structure(Lattice.cubic(10.0), ["H", "H"], [[0, 0, 0], [0.01, 0, 0]])
-    h_cutoffs = build_overlap_cutoff_matrix([1, 1], {1: 0.31})
-    assert len(check_atomic_overlaps(h_structure, h_cutoffs)) == 1
+    assert len(check_atomic_overlaps(h_structure, [1, 1], build_overlap_cutoff_matrix([1, 1], {1: 0.31}))) == 1
 
     metal_structure = Structure(Lattice.cubic(10.0), ["Na", "C"], [[0, 0, 0], [0.01, 0, 0]])
-    metal_cutoffs = build_overlap_cutoff_matrix([11, 6], {11: 1.66, 6: 0.76})
-    assert len(check_atomic_overlaps(metal_structure, metal_cutoffs)) == 1
+    cutoffs = [[1.66, 0.76], [0.76, 0.76]]
+    assert len(check_atomic_overlaps(metal_structure, [0, 1], cutoffs)) == 1
 
 
 def test_atomic_overlap_no_overlap_negative_case():
     structure = Structure(Lattice.cubic(10.0), ["C", "C"], [[0, 0, 0], [0.5, 0, 0]])
-    cutoff_matrix = build_overlap_cutoff_matrix([6, 6], {6: 0.76})
-    assert check_atomic_overlaps(structure, cutoff_matrix) == []
+    assert check_atomic_overlaps(structure, [0, 0], [[0.76]]) == []

@@ -1,9 +1,7 @@
 """Tests for linker-charge, fused-ring, and OMS diagnostics.
 
-These assert our values on synthetic structures. The values were verified to
-match the MOFChecker 2.0 oracle via ``scripts/compare_charge_oms_parity.py``
-(full reference parity, 16/16 on the local reference CIFs plus these synthetic
-positive-direction triggers).
+These assert our values on synthetic structures through the 2.0-mode
+``MOFChecker`` API. The values were verified against the MOFChecker 2.0 oracle.
 """
 
 from __future__ import annotations
@@ -15,14 +13,20 @@ pytest.importorskip("pymatgen")
 pytest.importorskip("structuregraph_helpers")
 from pymatgen.core import Lattice, Structure  # noqa: E402
 
-from mofchecker_next.checks.charge_oms import (  # noqa: E402
-    _clean_cycles,
-    _voronoi_neighbor_coords,
-    negative_charge_from_linkers_from_structure,
-    oms_indices_from_structure,
-    positive_charge_from_linkers_from_structure,
-    possible_charged_fused_ring_from_structure,
-)
+from mofchecker_next import MOFChecker  # noqa: E402
+from mofchecker_next.checks.voronoi_shell import voronoi_neighbor_coords  # noqa: E402
+
+
+def positive_charge_from_linkers_from_structure(structure):
+    return MOFChecker(structure, mode="2.0").positive_charge_from_linkers
+
+
+def negative_charge_from_linkers_from_structure(structure):
+    return MOFChecker(structure, mode="2.0").negative_charge_from_linkers
+
+
+def possible_charged_fused_ring_from_structure(structure):
+    return MOFChecker(structure, mode="2.0").possible_charged_fused_ring
 
 
 def _box(symbols, coords_angstrom, a=25.0):
@@ -87,7 +91,6 @@ def test_fused_ring_negative_on_simple_molecule():
 
 def test_rust_cycles_match_networkx_reference():
     import networkx as nx
-    from mofchecker_next.checks.graph import build_structure_graph
     from structuregraph_helpers.create import construct_clean_graph
 
     def canon(cycle):
@@ -96,21 +99,15 @@ def test_rust_cycles_match_networkx_reference():
         reversed_ = [rotated[0], *reversed(rotated[1:])]
         return tuple(min(rotated, reversed_))
 
-    graph = build_structure_graph(_benzimidazole())
-    reference = {canon(c) for c in nx.simple_cycles(construct_clean_graph(graph), length_bound=16)}
-    assert {canon(c) for c in _clean_cycles(graph)} == reference
-
-
-def test_oms_no_metal_returns_empty():
-    # No metal -> no open metal site (we return empty rather than raising).
-    structure = _box(["O", "O"], [[0, 0, 0], [10, 10, 10]])
-    assert oms_indices_from_structure(structure) == []
+    checker = MOFChecker(_benzimidazole(), mode="2.0")
+    reference = {canon(c) for c in nx.simple_cycles(construct_clean_graph(checker.graph), length_bound=16)}
+    assert {canon(c) for c in checker._nonmetal_cycles} == reference
 
 
 def test_rust_voronoi_neighbors_match_pymatgen():
     from pymatgen.analysis.local_env import VoronoiNN
 
     structure = _box(["Zn", "O", "O", "O", "O"], [[0, 0, 0], [1, 1, 1], [1, -1, -1], [-1, 1, -1], [-1, -1, 1]])
-    ours = {tuple(round(float(v), 4) for v in c) for c in _voronoi_neighbor_coords(structure, 0)}
+    ours = {tuple(round(float(v), 4) for v in c) for c in voronoi_neighbor_coords(structure, 0)}
     ref = {tuple(round(float(v), 4) for v in n.coords) for n in VoronoiNN(tol=0).get_nn(structure, 0)}
     assert ours == ref

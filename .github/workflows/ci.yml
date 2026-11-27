@@ -1,0 +1,35 @@
+# Rust and Python tests on every push and pull request.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Install libclang (qhull-sys bindgen)
+        run: sudo apt-get update && sudo apt-get install -y libclang-dev
+      - name: Rust tests and lints
+        run: |
+          cargo test --release --manifest-path rust/Cargo.toml
+          cargo clippy --release --manifest-path rust/Cargo.toml -- -D warnings
+      - name: Build extension and run Python tests
+        run: |
+          python -m venv .venv
+          . .venv/bin/activate
+          pip install "maturin>=1.7,<2" pytest
+          maturin develop --release --extras test
+          pytest -q

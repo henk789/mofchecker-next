@@ -8,6 +8,8 @@ match MOFChecker 2.0's behaviour without depending on the GPL-licensed EQeq/pyeq
 
 from __future__ import annotations
 
+import os
+
 import numpy as np
 
 from mofchecker_next.diagnostics import AtomRef, Diagnostic
@@ -38,6 +40,17 @@ DEFAULT_REAL_CELLS = 2
 DEFAULT_RECIP_CELLS = 2
 DEFAULT_CHARGE_PRECISION = 3
 
+# Worker threads for the J-matrix; unset or 0 uses every available core.
+THREADS_ENV_VAR = "MOFCHECKER_NEXT_THREADS"
+
+
+def _resolve_threads(threads: int | None) -> int:
+    if threads is None:
+        threads = int(os.environ.get(THREADS_ENV_VAR, "0"))
+    if threads < 0:
+        raise ValueError(f"threads must be >= 0, got {threads}")
+    return threads
+
 
 def compute_charges(
     structure,
@@ -50,12 +63,18 @@ def compute_charges(
     charge_precision: int = DEFAULT_CHARGE_PRECISION,
     total_charge: float = 0.0,
     reference_cif_labels: bool = False,
+    threads: int | None = None,
 ) -> np.ndarray:
     """Return EQeq partial charges (one per site) for a pymatgen Structure.
 
     Faithful to EQeq's periodic ``ewald`` method with its default parameters.
     ``reference_cif_labels`` additionally reproduces MOFChecker's CIF round-trip,
     where EQeq mis-parses one-letter element labels (see ``parameters_for``).
+    ``threads`` sizes the kernel's thread pool (0 = all cores); ``None`` reads
+    ``MOFCHECKER_NEXT_THREADS``. The result does not depend on it.
+
+    Raises ValueError when the system has no finite solution, e.g. for
+    overlapping atoms.
     """
     from mofchecker_next._rust import eqeq_charges
 
@@ -83,6 +102,7 @@ def compute_charges(
         int(real_cells),
         int(recip_cells),
         int(charge_precision),
+        threads=_resolve_threads(threads),
     )
     return np.asarray(charges, dtype=float)
 

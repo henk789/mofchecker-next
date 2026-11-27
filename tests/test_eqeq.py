@@ -1,9 +1,8 @@
 """Tests for the EQeq charge-equilibration subpackage.
 
 The subpackage is a faithful translation of EQeq's C++ (GPLv2). These tests pin
-the parameter derivation and the kernel's basic invariants; full bit-exact charge
-parity against the pyeqeq oracle is exercised by
-``scripts/compare_high_charges_parity.py`` (requires the .venv-ref oracle).
+the parameter derivation and the kernel's basic invariants; ``has_high_charges``
+parity with MOFChecker is re-checked on full QMOF by ``scripts/parity.py``.
 """
 
 from __future__ import annotations
@@ -85,3 +84,34 @@ def test_single_atom_is_neutral():
     )
     charges = compute_charges(structure)
     assert charges[0] == pytest.approx(0.0, abs=1e-9)
+
+
+def _random_cell(n_atoms=24, seed=11):
+    rng = np.random.default_rng(seed)
+    lattice = Lattice.from_parameters(11.0, 12.0, 13.0, 80.0, 95.0, 100.0)
+    symbols = rng.choice(["C", "H", "O", "N", "Zn"], n_atoms).tolist()
+    return Structure(lattice, symbols, rng.random((n_atoms, 3)))
+
+
+def test_charges_do_not_depend_on_thread_count():
+    structure = _random_cell()
+    serial = compute_charges(structure, threads=1)
+    for threads in (0, 3, 16):
+        assert compute_charges(structure, threads=threads).tobytes() == serial.tobytes()
+
+
+def test_thread_count_defaults_to_environment(monkeypatch):
+    structure = _random_cell(n_atoms=6)
+    monkeypatch.setenv("MOFCHECKER_NEXT_THREADS", "2")
+    from_env = compute_charges(structure)
+    monkeypatch.setenv("MOFCHECKER_NEXT_THREADS", "-1")
+    with pytest.raises(ValueError):
+        compute_charges(structure)
+    monkeypatch.delenv("MOFCHECKER_NEXT_THREADS")
+    assert compute_charges(structure).tobytes() == from_env.tobytes()
+
+
+def test_duplicate_atoms_raise_instead_of_nan_charges():
+    structure = Structure(Lattice.cubic(10.0), ["Zn", "O", "C"], [[0.3, 0, 0], [0.3, 0, 0], [0.6, 0.5, 0.5]])
+    with pytest.raises(ValueError, match="non-finite"):
+        compute_charges(structure)

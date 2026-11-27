@@ -63,7 +63,7 @@ outside EQeq's table.
 Notes:
 
 - The `eqeq` subpackage is **GPLv2** (EQeq is GPL); the rest of the project is MIT. See `py/mofchecker_next/eqeq/LICENSE`.
-- `scripts/compare_high_charges_parity.py` verifies bit-exact charge parity (max|Δq| = 0.000000) against the `pyeqeq` oracle across all local reference CIFs.
+- Charges were verified bit-exact (max|Δq| = 0.000000) against the `pyeqeq` oracle across all local reference CIFs; `has_high_charges` is re-checked on full QMOF by `scripts/parity.py`.
 - EQeq's hand-rolled CIF parser reads single-letter elements from the label column as hydrogen; MOFChecker 2.0's `has_high_charges` inherits this bug because it round-trips through a pymatgen CIF. Our kernel reads the correct elements, so the parity script feeds the oracle an EQeq-safe CIF (label = element symbol). The diagnostic boolean matches the reference 16/16 regardless.
 
 ## Graph / Dimensionality Diagnostics
@@ -84,12 +84,12 @@ These require branch-by-branch inspection before implementation.
 | Undercoordinated alkali/alkaline | `has_undercoordinated_alkali_alkaline` | `checks/local_structure/undercoordinated_alkaline.py` | parity helper added |
 | Geometrically exposed metal | `has_geometrically_exposed_metal`, `geometrically_exposed_metal_indice` | `checks/local_structure/geometrically_exposed_metal.py` | parity helper and local CIF reporting added using `element-coder` + `libconeangle` |
 | Suspicious terminal oxo | `has_suspicious_terminal_oxo`, `suspicious_terminal_oxo_indices` | `checks/local_structure/false_oxo.py` | parity helper and local CIF reporting added; reference-visible indices are metals, not terminal O atoms |
-| Possible charged fused ring | `possible_charged_fused_ring` | `checks/local_structure/fused_ring.py` | implemented in `checks/charge_oms.py`; boolean parity verified (16/16 reference CIFs + synthetic benzimidazole positive case) |
-| Positive linker charge | `positive_charge_from_linkers` | `checks/local_structure/positive_charge.py` | implemented in `checks/charge_oms.py`; int parity verified (16/16 + synthetic Ge/Sb, quaternary-N, O-CN3 triggers) |
-| Negative linker charge | `negative_charge_from_linkers` | `checks/local_structure/negative_charge.py` | implemented in `checks/charge_oms.py`; int parity verified (15/16 reference CIFs carry non-zero values exercising O/S/P/halogen/N branches) |
-| OMS | `has_oms`, `oms_indice` | `checks/oms/` | implemented in `checks/charge_oms.py`; boolean + index parity verified (5 open / 1 closed-metal / 10 no-metal on reference CIFs). No-metal cells return no-OMS instead of raising NoMetal |
+| Possible charged fused ring | `possible_charged_fused_ring` | `checks/local_structure/fused_ring.py` | implemented in `checks/linker_charges.py`; boolean parity verified (16/16 reference CIFs + synthetic benzimidazole positive case) |
+| Positive linker charge | `positive_charge_from_linkers` | `checks/local_structure/positive_charge.py` | implemented in `checks/linker_charges.py`; int parity verified (16/16 + synthetic Ge/Sb, quaternary-N, O-CN3 triggers) |
+| Negative linker charge | `negative_charge_from_linkers` | `checks/local_structure/negative_charge.py` | implemented in `checks/linker_charges.py`; int parity verified (15/16 reference CIFs carry non-zero values exercising O/S/P/halogen/N branches) |
+| OMS | `has_oms`, `oms_indice` | `checks/oms/` | implemented in `checks/metal_sites.py` (Voronoi shell in `checks/voronoi_shell.py`); boolean + index parity verified (5 open / 1 closed-metal / 10 no-metal on reference CIFs). Metal-free cells raise `NoMetal` in the 0.9.6 and 2.0 profiles, as the references do; `next` reports no OMS |
 
-Parity for these four is checked by `scripts/compare_charge_oms_parity.py` against the reference oracle. They are faithful ports of the reference graph heuristics, running on the same `structuregraph_helpers` "vesta" graph.
+Parity for these four was established against the reference oracle; `scripts/parity.py` re-checks every shared descriptor on full QMOF. They are faithful ports of the reference graph heuristics, running on the same `structuregraph_helpers` "vesta" graph.
 
 ## Explicitly Out Of Scope For Now
 
