@@ -104,10 +104,37 @@ def test_rust_cycles_match_networkx_reference():
     assert {canon(c) for c in checker._nonmetal_cycles} == reference
 
 
-def test_rust_voronoi_neighbors_match_pymatgen():
+def _coord_set(coords):
+    return sorted(tuple(round(float(v), 6) for v in c) for c in coords)
+
+
+def _degenerate_structures():
+    hexagonal = Lattice.hexagonal(2.5, 4.08)
+    octahedron = [[0, 0, 0], [2, 0, 0], [-2, 0, 0], [0, 2, 0], [0, -2, 0], [0, 0, 2], [0, 0, -2]]
+    return {
+        "simple_cubic": Structure(Lattice.cubic(2.5), ["Po"], [[0, 0, 0]]),
+        "bcc": Structure(Lattice.cubic(2.87), ["Fe", "Fe"], [[0, 0, 0], [0.5, 0.5, 0.5]]),
+        "fcc": Structure(
+            Lattice.cubic(3.61), ["Cu"] * 4, [[0, 0, 0], [0.5, 0.5, 0], [0.5, 0, 0.5], [0, 0.5, 0.5]]
+        ),
+        "hcp": Structure(hexagonal, ["Mg", "Mg"], [[1 / 3, 2 / 3, 0.25], [2 / 3, 1 / 3, 0.75]]),
+        "octahedron": _box(["Zn"] + ["O"] * 6, octahedron),
+        "tetrahedron": _box(["Zn", "O", "O", "O", "O"], [[0, 0, 0], [1, 1, 1], [1, -1, -1], [-1, 1, -1], [-1, -1, 1]]),
+    }
+
+
+@pytest.mark.parametrize("name", sorted(_degenerate_structures()))
+def test_rust_voronoi_neighbors_match_pymatgen(name):
     from pymatgen.analysis.local_env import VoronoiNN
 
-    structure = _box(["Zn", "O", "O", "O", "O"], [[0, 0, 0], [1, 1, 1], [1, -1, -1], [-1, 1, -1], [-1, -1, 1]])
-    ours = {tuple(round(float(v), 4) for v in c) for c in voronoi_neighbor_coords(structure, 0)}
-    ref = {tuple(round(float(v), 4) for v in n.coords) for n in VoronoiNN(tol=0).get_nn(structure, 0)}
+    structure = _degenerate_structures()[name]
+    ours = _coord_set(voronoi_neighbor_coords(structure, 0))
+    ref = _coord_set(n.coords for n in VoronoiNN(tol=0).get_nn(structure, 0))
     assert ours == ref
+
+
+def test_voronoi_neighbor_coords_does_not_mutate_structure():
+    structure = _degenerate_structures()["bcc"]
+    before = set(vars(structure))
+    voronoi_neighbor_coords(structure, 0)
+    assert set(vars(structure)) == before
