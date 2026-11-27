@@ -202,7 +202,7 @@ validation plan is [`docs/NEXT_MODE_PLAN.md`](docs/NEXT_MODE_PLAN.md).
   label column, so one-letter elements (`C1`, `O2`, `U0`) miss its table and fall
   back to hydrogen's ionization row. The default `mode="0.9.6"` reproduces the
   reference behaviour bit-exactly.
-- **pymatgen version.** Parity was established with pymatgen 2025.10.7 against reference outputs produced with pymatgen 2024.11.13.
+- **pymatgen version.** Parity was established with pymatgen 2025.10.7 against reference outputs produced with pymatgen 2024.11.13; the dependency is pinned to `>=2024.11.13,<2026` (pymatgen 2026 removes an API that `structuregraph-helpers` needs).
 
 ## ⚖️ License
 

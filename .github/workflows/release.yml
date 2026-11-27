@@ -64,6 +64,15 @@ jobs:
           assert len(manifest["source_tree_sha256"]) == 64
           assert len(manifest["rust_extension_sha256"]) == 64
           assert bounded_simple_cycles_undirected(3, [(0, 1), (1, 2), (0, 2)], 16) == [[0, 1, 2]]
+          # Score a structure end to end, so a broken dependency stack (e.g. an
+          # incompatible pymatgen) fails the release instead of every graph check.
+          from pymatgen.core import Lattice, Structure
+          from mofchecker_next.batch import check_structures
+          probe = Structure(Lattice.cubic(14), ["Zn", "O", "C", "H"],
+                            [[0.10, 0.10, 0.10], [0.18, 0.10, 0.10], [0.25, 0.10, 0.10], [0.31, 0.10, 0.10]])
+          result = check_structures(probe, n_workers=1)[0]
+          assert "errors" not in result and "error" not in result, result
+          assert result["valid"] is not None and result["has_lone_molecule"] is True, result
           json.dumps(manifest)
           PY
       - uses: actions/upload-artifact@v4

@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "mofchecker-next"
-version = "0.2.0"
+version = "0.2.1"
 description = "Fast, fault-tolerant drop-in replacement for MOFChecker 0.9.6, built on Rust kernels"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -17,7 +17,10 @@ authors = [{ name = "Hendrik Kraß" }]
 dependencies = [
     "numpy>=1.26",
     "ase>=3.22",
-    "pymatgen>=2024.8",
+    # Parity with MOFChecker 0.9.6 depends on pymatgen internals (CIF parsing,
+    # neighbor search, primitive cell); validated on 2024.11.13 and 2025.10.7.
+    # pymatgen 2026 also drops BrunnerNN_relative, which structuregraph-helpers imports.
+    "pymatgen>=2024.11.13,<2026",
     "networkx>=3",
     "structuregraph-helpers>=0.0.9",
     "element-coder>=0.0.8",
