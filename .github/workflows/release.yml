@@ -26,7 +26,7 @@ jobs:
         platform:
           - { runner: ubuntu-22.04,    arch: x86_64,  target: x86_64,  manylinux: 2_28 }
           - { runner: ubuntu-24.04-arm, arch: aarch64, target: "",      manylinux: 2_28 }
-          - { runner: macos-14,        arch: aarch64, target: aarch64 }
+          - { runner: macos-15,        arch: aarch64, target: aarch64 }
           - { runner: windows-latest,  arch: x64,     target: x64 }
           # macos-13 (Intel) dropped: scarce runners stall the release; Intel-mac
           # users fall back to the sdist. Re-add { runner: macos-13, target: x86_64 } if needed.
